@@ -10788,6 +10788,109 @@ void bank_sets() {
           into->pads[2 * bank_pads + 15].used() && !into->pads[3 * bank_pads].used() && !into->pads[7 * bank_pads + 3].used());
 }
 
+// Audio Recall's length (Settings' Recall length): a longer ring made off the audio thread and taken at the next block,
+// nothing from before it recalled and no frame of the ring let go copied out of the new one; a rate it was not made for
+// leaves it short until another is made. The host's RecallMix keeps the mix in it whatever the source, so the source
+// an audio track's monitored input takes does not start it again.
+void recall_lengths() {
+    const float was = dsp::device_rate.load();
+    dsp::device_rate.store(44100.0f);
+    {
+        SamplingPrefs prefs;
+        CHECK(prefs.recall_seconds() == 25);
+        prefs.length = 9;
+        prefs.clamp();
+        CHECK(prefs.recall_seconds() == 240 && std::string(recall_grab_name(RecallGrab::Whole)) == "Whole");
+    }
+    auto ring = std::make_unique<RecallRing>();
+    std::vector<float> l(128), r(128);
+    uint64_t made = 0;
+    auto feed = [&](uint32_t frames) {
+        for (uint32_t done = 0; done < frames; done += 128) {
+            for (unsigned f = 0; f < 128; ++f) { l[f] = float(made + f); r[f] = -l[f]; }
+            ring->write(l.data(), r.data(), 128);
+            made += 128;
+        }
+    };
+    CHECK(ring->seconds() == 25 && ring->wants(25) == 0 && ring->wants(60) == uint64_t(61) * 44100 * 8);
+    feed(44100);
+    const uint64_t before = ring->written();
+    CHECK(ring->make(60) && !ring->make(120)); // one at a time
+    CHECK(ring->seconds() == 25 && ring->wants(60) == 0); // on its way
+    feed(128);
+    CHECK(ring->seconds() == 60 && ring->filled() == 128);
+    std::vector<float> cl(70 * 44100), cr(70 * 44100);
+    CHECK(!ring->copy(before - 128, 256, cl.data(), cr.data())); // the old ring's frames are not in the new one
+    CHECK(!ring->make(120)); // the old one not freed yet
+    ring->tidy();
+    feed(62 * 44100);
+    CHECK(ring->filled() == 60 * 44100);
+    CHECK(ring->copy_last(60 * 44100, cl.data(), cr.data()));
+    CHECK(cl[60 * 44100 - 1] == float(made - 1) && cl[0] == float(made - 60 * 44100) && cr[0] == -cl[0]);
+    CHECK(ring->copy(made - 1000, 1000, cl.data(), cr.data()) && cl[999] == float(made - 1));
+    CHECK(!ring->copy(made - 61 * 44100, 1000, cl.data(), cr.data())); // older than its length
+    // Back to 25 s: a ring of its own, at this rate.
+    CHECK(ring->wants(25) == uint64_t(26) * 44100 * 8 && ring->make(25));
+    feed(128);
+    ring->tidy();
+    CHECK(ring->seconds() == 25 && ring->wants(25) == 0);
+    // 96 kHz: that ring holds 26 s at 44.1 kHz, so less than 25 s now, until one is made for the rate.
+    ring->set_rate(96000);
+    feed(30 * 96000);
+    CHECK(ring->filled() == 26 * 44100 - 96000 && ring->wants(25) == uint64_t(26) * 96000 * 8);
+    CHECK(ring->make(25));
+    feed(128);
+    ring->tidy();
+    feed(30 * 96000);
+    CHECK(ring->filled() == 25 * 96000 && ring->wants(25) == 0);
+    // A print host's ring: none made.
+    RecallRing lean(false);
+    CHECK(lean.wants(240) == 0 && !lean.make(240) && lean.filled() == 0);
+    dsp::device_rate.store(44100.0f);
+
+    // The host: the rear inputs at a quarter, the mix silent but for them.
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    auto host = std::make_unique<EngineHost>();
+    host->load(*project, *bank);
+    std::vector<int32_t> out(256), in(256);
+    for (unsigned f = 0; f < 128; ++f) in[2 * f] = in[2 * f + 1] = int32_t(0.25f * std::sin(2 * 3.14159265f * float(f) / 32) * 2147483647.0f);
+    auto run = [&](unsigned blocks) { for (unsigned n = 0; n < blocks; ++n) host->render(out.data(), 128, 1, in.data()); };
+    auto ring_peak = [&]() {
+        std::vector<float> pl(1280), pr(1280);
+        CHECK(host->recall().copy_last(1280, pl.data(), pr.data()));
+        float most = 0;
+        for (float v : pl) most = std::max(most, std::fabs(v));
+        return most;
+    };
+    host->send({Command::Type::RecordSource, uint8_t(InputSource::Rear)});
+    run(20);
+    CHECK(std::fabs(ring_peak() - 0.25f) < 0.01f); // the source
+    host->send({Command::Type::RecallMix, 0, 0, 0, 1});
+    run(1);
+    CHECK(host->recall().filled() == 128); // the mix is another source
+    run(20);
+    CHECK(ring_peak() < 1e-4f); // the input not monitored: not in the mix
+    host->send({Command::Type::Monitor, 0, 0, 0, 1});
+    run(20);
+    CHECK(std::fabs(ring_peak() - 0.25f * 0.7071f) < 0.01f); // monitored: in the mix, at a centred pad's pan law
+    // Another input (an audio track's), then Resample itself: still the mix, never started again.
+    const uint32_t kept = host->recall().filled();
+    host->send({Command::Type::RecordSource, uint8_t(InputSource::RearL)});
+    run(1);
+    host->send({Command::Type::RecordSource, uint8_t(InputSource::Resample)});
+    run(1);
+    CHECK(host->recall().filled() == kept + 256);
+    host->send({Command::Type::RecallMix, 0, 0, 0, 0}); // Resample is the mix either way
+    run(1);
+    CHECK(host->recall().filled() == kept + 384);
+    host->send({Command::Type::RecordSource, uint8_t(InputSource::Rear)});
+    run(1);
+    CHECK(host->recall().filled() == 128);
+    dsp::device_rate.store(was);
+    std::puts("recall lengths ok");
+}
+
 int main() {
     bank_sets();
     elektron_sequencing();
@@ -10878,6 +10981,7 @@ int main() {
     helpers();
     project_files();
     recording();
+    recall_lengths();
     preview_progressive();
     effects();
     arrange();

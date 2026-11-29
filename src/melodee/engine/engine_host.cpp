@@ -786,7 +786,7 @@ void EngineHost::apply(const Command& c) {
     case Type::RecordArm: {
         if (take.state() != TakeRecorder::State::Idle) break;
         unsigned source = c.track % unsigned(InputSource::Count);
-        if (source != source_now.load(std::memory_order_relaxed)) { source_now.store(source, std::memory_order_relaxed); recall_ring.restart(); }
+        source_now.store(source, std::memory_order_relaxed); // a new one starts the ring again (its key)
         bool seq = c.pattern == 255;
         uint32_t length = 0;
         cue_track = -1;
@@ -806,15 +806,12 @@ void EngineHost::apply(const Command& c) {
         if (take.state() != TakeRecorder::State::Idle) break;
         unsigned source = c.track % unsigned(InputSource::Count), track = c.index % track_count;
         bool post = c.value != 0;
-        bool same = source == source_now.load(std::memory_order_relaxed)
-                 && (source != unsigned(InputSource::Track)
-                     || (track == source_track.load(std::memory_order_relaxed) && post == source_post.load(std::memory_order_relaxed)));
         source_now.store(source, std::memory_order_relaxed);
         source_track.store(track, std::memory_order_relaxed);
         source_post.store(post, std::memory_order_relaxed);
-        if (!same) recall_ring.restart(); // what came in before is another source's
-        break;
+        break; // another source starts the ring again (its key)
     }
+    case Type::RecallMix: recall_mix.store(c.value != 0, std::memory_order_relaxed); break;
     case Type::RecordAutoEnd: auto_quiet = c.position; auto_silence_db = float(c.value); break;
     case Type::RecordGain: record_gain = std::pow(10.0f, std::clamp<int>(c.value, -24, 24) / 20.0f); break;
     case Type::RecordNow: take.start_now(); break;
@@ -4107,7 +4104,21 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         }
         meter(in_levels[0], in_l); meter(in_levels[1], in_r);
     }
-    recall_ring.write(record_l, record_r, frames);
+    { // Audio Recall's ring: the source, or with RecallMix the mix as Resample takes it whatever the source. What came in
+        // before another source (a track: another one or tap) is not recalled with it.
+        const unsigned source = source_now.load(std::memory_order_relaxed);
+        const bool mix = recall_mix.load(std::memory_order_relaxed) || source == unsigned(InputSource::Resample);
+        uint32_t key = mix ? unsigned(InputSource::Resample) : source;
+        if (!mix && source == unsigned(InputSource::Track))
+            key |= source_track.load(std::memory_order_relaxed) << 8 | unsigned(source_post.load(std::memory_order_relaxed)) << 16;
+        if (key != ring_key) { recall_ring.restart(); ring_key = key; }
+        if (mix && source != unsigned(InputSource::Resample)) { // the mix before main volume, at the input's gain
+            for (unsigned f = 0; f < frames; ++f) { ring_l[f] = master_l[f] * record_gain; ring_r[f] = master_r[f] * record_gain; }
+            recall_ring.write(ring_l, ring_r, frames);
+        } else {
+            recall_ring.write(record_l, record_r, frames);
+        }
+    }
     keep_sources(input, usb, frames);
     if (stems && usb_submixes.load(std::memory_order_relaxed)) // USB out: the submixes in the stems' rows, a pair each
         for (unsigned n = 0; n < sub_count && 2 * n + 1 < track_count; ++n) {

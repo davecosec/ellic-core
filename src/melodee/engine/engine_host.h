@@ -893,6 +893,9 @@ private:
     float* live_stems = nullptr;                // audio thread: set_live_stems()'s rows
     void take_stems(unsigned frames);
     void silence_live_stems() { if (live_stems) std::fill(live_stems, live_stems + size_t(StemRing::stem_count) * 2 * block, 0.0f); }
+    std::atomic<bool> recall_mix {false}; // RecallMix
+    uint32_t ring_key = ~0u;              // audio thread: the source the ring heard last block
+    float ring_l[block] {}, ring_r[block] {};
     std::atomic<unsigned> source_now {1};
     std::atomic<unsigned> source_track {0};
     std::atomic<bool> source_post {true};
