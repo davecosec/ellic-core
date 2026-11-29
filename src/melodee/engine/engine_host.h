@@ -435,7 +435,7 @@ private:
     // frame, kept for the track's job to make at that frame (play_calls()).
     struct EngineCall {
         enum class Op : uint8_t { NoteOn, NoteOff, Slide, Param, Wheel, Pressure, Mod, PlayPad, Audition, MovePad, RestorePad,
-                                  RestorePads, PadFxParam, Bend, Control, PadMute };
+                                  RestorePads, PadFxParam, Bend, Control, PadMute, AllOff };
         Op op = Op::NoteOn;
         bool flag = false;  // Slide: glide; PadMute: fade (Mute Audio)
         uint16_t frame = 0; // into the block
@@ -820,6 +820,8 @@ private:
     void mtc_place(double seconds); // the song (or the patterns playing) to where `seconds` falls at the tempo playing now
     void mtc_off();
     void clips_at_bar(bool force);    // the song's clips for song_bar_now (a clip from where it stands in the bar)
+    void clip_ends();                 // issue 85: a clip cut short lets go where it ends (song_bar_now the bar after it)
+    void let_go(unsigned t);          // what track t plays goes to its release now, one-shots too (as a double Stop)
     double quarter_samples() const { return tick_length() * ticks_per_quarter; }
     void follow_tempo();  // the tempo now: the global one, or the lead pattern's own (BPM per pattern)
     bool skipped(Slot& slot, unsigned key, uint32_t tick);

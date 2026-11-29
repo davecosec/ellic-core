@@ -820,6 +820,41 @@ void arrange() {
         for (unsigned n = 0; n < 700; ++n) host.render(block.data(), 128, 1); // 102400 frames: bar 2, tick 618 of it
         CHECK(host.song_bar() == 1 && host.pattern_of(0) == 1 && host.position_of(0) >= 3840 + 610 && host.position_of(0) <= 3840 + 625);
     }
+    // Issue 85: a clip cut short (pattern 1 is two bars, its clip one) lets go of its kit's one-shot where it ends,
+    // whatever comes after it: another clip, nothing (the song's end). One that ends where its pattern comes round
+    // (pattern 3, one bar) rings on into the next clip, unless that one is muted. A bar is a second at 240 BPM; the
+    // one-second tone starts half way through bar 1, so it would sound through the first half of bar 2.
+    {
+        auto ring = [](std::vector<Clip> clips) {
+            auto project = std::make_unique<Project>();
+            auto bank = std::make_unique<PatternBank>();
+            tone_kit(*project, 0);
+            project->tracks[0].pads[0].play = PadPlay::OneShot; // to the sample's end, whatever the note's length
+            project->tempo = 2400;
+            bank->at[0][0].length = 2 * project->bar_ticks();
+            put(bank->at[0][0], 8, uint8_t(sampler_first_note), 100);
+            put(bank->at[0][2], 8, uint8_t(sampler_first_note), 100);
+            for (const auto& c : clips) project->song.place(c);
+            auto host = std::make_unique<EngineHost>();
+            host->load(*project, *bank);
+            auto tone = tone_sample();
+            CHECK(host->offer_sample(0, &tone));
+            host->send({Command::Type::Play, 0, 0, 0, 1});
+            std::vector<int32_t> block(256);
+            for (unsigned n = 0; n < 362; ++n) host->render(block.data(), 128, 1); // bar 2 and 50 ms (its release)
+            float peak = 0;
+            for (unsigned n = 0; n < 86; ++n) { // the next 250 ms
+                host->render(block.data(), 128, 1);
+                for (auto v : block) peak = std::max(peak, std::fabs(v / 2147483648.0f));
+            }
+            return peak;
+        };
+        CHECK(ring({{0, 0, 0, 1, false}, {0, 1, 1, 1, false}}) < 0.002f);  // cut short, another clip after it
+        CHECK(ring({{0, 0, 0, 1, false}}) < 0.002f);                       // cut short, the song's end
+        CHECK(ring({{0, 2, 0, 1, false}, {0, 1, 1, 1, false}}) > 0.05f);   // a whole pass: rings on
+        CHECK(ring({{0, 2, 0, 1, false}, {0, 1, 1, 1, true}}) < 0.002f);   // a muted clip after it
+        CHECK(ring({{0, 0, 0, 2, false}, {0, 1, 2, 1, false}}) > 0.05f);   // its clip plays on into bar 2: rings
+    }
     // Patterns: a launch waits for the next bar; the position counts ticks (960 a quarter, 22.97 samples each at 120 BPM).
     {
         auto project = std::make_unique<Project>();

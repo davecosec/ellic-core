@@ -1412,6 +1412,7 @@ void EngineHost::make_call(unsigned t, Slot& slot, const EngineCall& c) {
     case Op::RestorePads: slot.sampler.restore_pads(); break;
     case Op::PadMute: slot.sampler.set_pad_mute(unsigned(c.a), c.b != 0, c.flag); break;
     case Op::PadFxParam: (*pad_fx)[t % track_count][unsigned(c.a) % sampler_pads][unsigned(c.b) % pad_slots].set_param(unsigned(c.c), c.d); break;
+    case Op::AllOff: e->all_notes_off(); break;
     }
 }
 
@@ -2143,7 +2144,7 @@ void EngineHost::bar_start() {
         follow_tempo(); // BPM per pattern: the one launched last leads
         return;
     }
-    if (tick_now) ++song_bar_now;
+    if (tick_now) { ++song_bar_now; clip_ends(); }
     bool rendering = bounce_song && render_out.running(); // the mixdown plays the song once, loop or not
     if (!rendering && song.looping() && song_bar_now == song.loop_end) song_bar_now = song.loop_start;
     // The end of the song; played from past the loop's end (issue 60), the loop never comes round: it ends too.
@@ -2208,12 +2209,44 @@ void EngineHost::follow(unsigned t) {
     plan_follow(t);
 }
 
+// Issue 85: a clip cut short, one that ends before its pattern comes round (a clip placed over its tail, a length
+// shorter than its pattern), lets go of what it plays where it ends, whatever comes after it on the lane: its kit's
+// one-shots and its held notes do not play on into the next clip. One that ends where its pattern comes round rings
+// on, as a pattern into the next one does. song_bar_now is the bar after the one that played, before the loop's turn.
+void EngineHost::clip_ends() {
+    for (unsigned t = 0; t < track_count; ++t) {
+        auto& slot = slots[t];
+        if (slot.silent || slot.clip < 0 || unsigned(slot.clip) >= song.count) continue;
+        const Clip& clip = song.clips[size_t(slot.clip)];
+        if (clip.track != t || clip.end() != song_bar_now) continue; // plays on, or changed under it: left as it is
+        const uint32_t length = std::max<uint32_t>(patterns[t][slot.pattern % pattern_count]->length, 1);
+        if ((tick_now - slot.start) % length) let_go(t);
+    }
+}
+
+// What track t plays lets go now, as a double Stop has it: the notes still owed an off end, the engine's voices go to
+// their release (a kit's one-shots too, a plug-in hears All Notes Off), the track's MIDI out notes end.
+void EngineHost::let_go(unsigned t) {
+    t %= track_count;
+    auto& slot = slots[t];
+    for (auto& off : slot.offs) if (off.key >= 0) { engine_note_off(slot, off.key); off.key = -1; }
+    slot.held = {};
+    if (slot.engine) {
+        EngineCall call;
+        call.op = EngineCall::Op::AllOff;
+        if (!keep_call(slot, call)) make_call(t, slot, call);
+    }
+    midi_all_off(t, early_frame(t));
+}
+
 void EngineHost::clips_at_bar(bool force) {
     bar_now.store(song_bar_now, std::memory_order_relaxed);
     uint32_t bar_tick = tick_now - tick_now % bar; // the tick this bar began on
     for (unsigned t = 0; t < track_count; ++t) {
         auto& slot = slots[t];
         int index = song.clip_at(t, song_bar_now);
+        // Issue 85: a muted clip stops what played on the bar before it (a clip muted while it plays too).
+        if (index >= 0 && song.clips[size_t(index)].muted && slot.clip >= 0 && !slot.silent) let_go(t);
         slot.silent = index < 0 || song.clips[size_t(index)].muted;
         if (slot.silent) { slot.clip = -1; positions_now[t].store(-1, std::memory_order_relaxed); continue; }
         const auto& clip = song.clips[size_t(index)];
