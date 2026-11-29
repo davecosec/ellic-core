@@ -10458,7 +10458,57 @@ void elektron_sequencing() {
     std::puts("elektron sequencing ok");
 }
 
+// A bank file of several banks (Save Bank with banks picked): each with the bank it was saved from, the first at the
+// top as a one-bank file's, so load_bank (and a build from before) reads that one. LOAD puts the picked banks into the
+// kit's; WHOLE KIT puts each into its own bank and empties the kit's others.
+void bank_sets() {
+    auto project = std::make_unique<Project>();
+    auto& kit = project->tracks[1];
+    kit.engine = EngineKind::Sampler;
+    for (unsigned s = 0; s < 3; ++s) {
+        std::snprintf(project->samples.edit(s).path, sizeof(SampleRef::path), "Samples/Hit %u.wav", s);
+        project->samples.edit(s).frames = 44100;
+    }
+    kit.pads[0].sample = 0;                                           // bank A
+    kit.pads[bank_pads + 3].sample = 1; kit.pads[bank_pads + 3].colour = 0x00FF00; // bank B
+    kit.pads[2 * bank_pads + 15].sample = 2;                          // bank C
+    auto set = banks_of(*project, 1, 0b10111, "Drums");               // E is empty: left out
+    CHECK(set.banks.size() == 3 && set.banks[0].from == 0 && set.banks[1].from == 1 && set.banks[2].from == 2);
+    auto file = save_banks(set);
+    BankSet back;
+    CHECK(load_banks(file, back) && back.banks.size() == 3 && std::string(back.name) == "Drums");
+    const auto& b = back.banks[1].bank;
+    CHECK(back.banks[1].from == 1 && b.used() == 1 && b.pads[3].colour == 0x00FF00 &&
+          std::string(b.samples[b.pads[3].sample % b.samples.size()].path) == "Samples/Hit 1.wav");
+    CHECK(back.banks[2].from == 2 && back.banks[2].bank.pads[15].used() && std::string(back.banks[2].bank.name) == "Drums");
+    BankFile first;
+    CHECK(load_bank(file, first) && first.used() == 1 && first.pads[0].used()); // as a build from before reads it
+    BankSet old; // a one-bank file from before: one entry, from bank A
+    CHECK(load_banks(save_bank(bank_of(*project, 1, 1, "Old")), old) && old.banks.size() == 1 && old.banks[0].from == 0 &&
+          old.banks[0].bank.pads[3].used());
+    auto cut = file;
+    cut.resize(cut.size() - 3);
+    CHECK(!load_banks(cut, back) && back.banks.size() == 3);
+    CHECK((bank_set_pads(set) == std::array<uint8_t, sampler_banks> {1, 1, 1, 0, 0, 0, 0, 0}));
+
+    // LOAD: the file's C into the kit's A, its B into H; the kit's D stays.
+    auto into = std::make_unique<Track>();
+    into->engine = EngineKind::Sampler;
+    into->pads[3 * bank_pads].sample = 5; // bank D
+    into->pads[7].sample = 5;             // bank A: emptied, C's bank replaces all sixteen
+    int next = 10;
+    auto slot_for = [&](const SampleRef&) { return next++; };
+    auto r = import_banks(back, {2, -1, -1, -1, -1, -1, -1, 1}, false, *into, slot_for);
+    CHECK(r.pads == 2 && !r.missing);
+    CHECK(into->pads[15].used() && !into->pads[7].used() && into->pads[7 * bank_pads + 3].used() && into->pads[3 * bank_pads].used());
+    // WHOLE KIT: A, B and C into their own banks, D and H emptied.
+    r = import_banks(back, {}, true, *into, slot_for);
+    CHECK(r.pads == 3 && into->pads[0].used() && !into->pads[15].used() && into->pads[bank_pads + 3].used() &&
+          into->pads[2 * bank_pads + 15].used() && !into->pads[3 * bank_pads].used() && !into->pads[7 * bank_pads + 3].used());
+}
+
 int main() {
+    bank_sets();
     elektron_sequencing();
     clock_960();
     slice_hit_notes();

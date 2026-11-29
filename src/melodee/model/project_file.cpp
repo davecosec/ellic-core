@@ -1910,8 +1910,14 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
 // A kit bank as a file: "MLDBANK1", then sections as a project's. BNAM its
 // name, BSMP the files its pads play, BPAD / BPD4 the pads (the records of
 // TRAK and PAD4, numbered 0-15 and naming BSMP's entries), BPFX their chains.
+// Several banks of a kit in one file: the first bank's sections at the top, as
+// a one-bank file's (a build from before reads that one), BLET the kit's bank
+// it was saved from, then a BANK section for each further bank: that bank's
+// letter, then its own sections.
 namespace {
 constexpr char bank_magic[8] {'M', 'L', 'D', 'B', 'A', 'N', 'K', '1'};
+void write_bank_parts(Writer& w, const BankFile& bank);
+bool read_bank_part(const std::string& name, Reader& r, BankFile& bank);
 }
 
 unsigned BankFile::used() const {
@@ -1926,7 +1932,36 @@ std::vector<uint8_t> save_bank(const BankFile& bank) {
     size_t at = w.begin("BNAM");
     w.text(bank.name);
     w.end(at);
-    at = w.begin("BSMP");
+    write_bank_parts(w, bank);
+    return std::move(w.out);
+}
+
+std::vector<uint8_t> save_banks(const BankSet& set) {
+    Writer w;
+    w.out.assign(bank_magic, bank_magic + 8);
+    size_t at = w.begin("BNAM");
+    w.text(set.name);
+    w.end(at);
+    for (size_t k = 0; k < set.banks.size(); ++k) {
+        const auto& e = set.banks[k];
+        if (k == 0) {
+            at = w.begin("BLET");
+            w.u8(e.from % sampler_banks);
+            w.end(at);
+            write_bank_parts(w, e.bank);
+            continue;
+        }
+        at = w.begin("BANK");
+        w.u8(e.from % sampler_banks);
+        write_bank_parts(w, e.bank);
+        w.end(at);
+    }
+    return std::move(w.out);
+}
+
+namespace {
+void write_bank_parts(Writer& w, const BankFile& bank) {
+    size_t at = w.begin("BSMP");
     unsigned files = 0;
     for (unsigned k = 0; k < bank_pads; ++k) files += bank.samples[k].used(); // the pads' own; their layers' go in BLSM
     w.u8(files);
@@ -2019,99 +2054,138 @@ std::vector<uint8_t> save_bank(const BankFile& bank) {
         if (bank.chains[k].count()) { w.u8(k); write_chain(w, bank.chains[k]); }
     w.u8(255);
     w.end(at);
-    return std::move(w.out);
 }
 
-bool load_bank(const std::vector<uint8_t>& data, BankFile& out) {
+// One of a bank's sections (BSMP to BPFX) into `bank`; a tag it does not know is skipped. False: damaged.
+bool read_bank_part(const std::string& name, Reader& r, BankFile& bank) {
+    if (name == "BSMP") {
+        unsigned files = r.u8();
+        for (unsigned k = 0; k < files && r.ok; ++k) {
+            auto& ref = bank.samples[r.u8() % bank_pads];
+            r.text(ref.path, sizeof(ref.path)); r.text(ref.name, sizeof(ref.name)); ref.frames = r.u32();
+        }
+    } else if (name == "BPAD") {
+        unsigned used = r.u8();
+        for (unsigned k = 0; k < used && r.ok; ++k) read_pad(r, bank.pads.data(), bank_pads, bank_pads);
+    } else if (name == "BPD4") {
+        unsigned used = r.u8();
+        for (unsigned k = 0; k < used && r.ok; ++k) read_pad4(r, bank.pads.data(), bank_pads);
+    } else if (name == "BLSM") {
+        unsigned files = r.u8();
+        for (unsigned k = 0; k < files && r.ok; ++k) {
+            auto& ref = bank.samples[r.u8() % bank.samples.size()];
+            r.text(ref.path, sizeof(ref.path)); r.text(ref.name, sizeof(ref.name)); ref.frames = r.u32();
+        }
+    } else if (name == "BXFD") {
+        unsigned faded = r.u8();
+        for (unsigned k = 0; k < faded && r.ok; ++k) { unsigned n = r.u8(), ms = r.u8(); bank.pads[n % bank_pads].loop_xfade = uint8_t(std::min(ms, max_loop_xfade)); }
+    } else if (name == "BCOL") {
+        unsigned coloured = r.u8();
+        for (unsigned k = 0; k < coloured && r.ok; ++k) {
+            unsigned n = r.u8();
+            uint32_t colour = r.u32() & 0xFFFFFF;
+            if (r.ok) bank.pads[n % bank_pads].colour = colour;
+        }
+    } else if (name == "BKCL") {
+        unsigned kept = r.u8();
+        for (unsigned k = 0; k < kept && r.ok; ++k) {
+            unsigned n = r.u8();
+            uint32_t colour = r.u32() & 0xFFFFFF;
+            if (r.ok) bank.pads[n % bank_pads].kit_colour = colour;
+        }
+    } else if (name == "BSUB") {
+        unsigned routed = r.u8();
+        for (unsigned k = 0; k < routed && r.ok; ++k) {
+            unsigned n = r.u8(), out = r.u8();
+            if (r.ok && n < bank_pads && out <= 8) bank.pads[n].out = uint8_t(out);
+        }
+    } else if (name == "BSND") {
+        unsigned sending = r.u8();
+        for (unsigned k = 0; k < sending && r.ok; ++k) {
+            unsigned n = r.u8();
+            std::array<uint8_t, 4> sends {};
+            for (auto& send : sends) send = uint8_t(std::min(r.u8(), 100u));
+            if (r.ok) bank.pads[n % bank_pads].sends = sends;
+        }
+    } else if (name == "BCLD") {
+        unsigned clouded = r.u8();
+        for (unsigned k = 0; k < clouded && r.ok; ++k) read_cloud(r, bank.pads.data(), bank_pads);
+    } else if (name == "BLYR") {
+        unsigned used = r.u8();
+        for (unsigned k = 0; k < used && r.ok; ++k) read_layers(r, bank.pads.data(), bank_pads, unsigned(bank.samples.size()));
+    } else if (name == "BLCC") { // issue 66
+        unsigned own = r.u8();
+        for (unsigned k = 0; k < own && r.ok; ++k) {
+            unsigned n = r.u8(), cc = r.u8();
+            if (r.ok && n < bank_pads) bank.pads[n].layer_cc = uint8_t(std::clamp(cc, 1u, 127u));
+        }
+    } else if (name == "BPFX") {
+        while (r.ok && !r.done()) {
+            unsigned k = r.u8();
+            if (k >= bank_pads) break;
+            auto& chain = bank.chains[k];
+            read_chain(r, chain);
+            for (unsigned n = pad_slots; n < max_slots; ++n) chain.slots[n] = EffectSlot {};
+            chain.size = pad_slots;
+        }
+    }
+    return r.ok;
+}
+} // namespace
+
+bool load_banks(const std::vector<uint8_t>& data, BankSet& out) {
     if (data.size() < 8 || std::memcmp(data.data(), bank_magic, 8)) return false;
-    BankFile bank;
+    BankSet set;
+    set.banks.emplace_back(); // the sections at the top
     Reader file(data.data() + 8, data.size() - 8);
     while (!file.done() && file.ok) {
         char tag[5];
         Reader r = file.section(tag);
         if (!file.ok) return false;
         std::string name(tag);
-        if (name == "BNAM") {
-            r.text(bank.name, sizeof(bank.name));
-        } else if (name == "BSMP") {
-            unsigned files = r.u8();
-            for (unsigned k = 0; k < files && r.ok; ++k) {
-                auto& ref = bank.samples[r.u8() % bank_pads];
-                r.text(ref.path, sizeof(ref.path)); r.text(ref.name, sizeof(ref.name)); ref.frames = r.u32();
-            }
-        } else if (name == "BPAD") {
-            unsigned used = r.u8();
-            for (unsigned k = 0; k < used && r.ok; ++k) read_pad(r, bank.pads.data(), bank_pads, bank_pads);
-        } else if (name == "BPD4") {
-            unsigned used = r.u8();
-            for (unsigned k = 0; k < used && r.ok; ++k) read_pad4(r, bank.pads.data(), bank_pads);
-        } else if (name == "BLSM") {
-            unsigned files = r.u8();
-            for (unsigned k = 0; k < files && r.ok; ++k) {
-                auto& ref = bank.samples[r.u8() % bank.samples.size()];
-                r.text(ref.path, sizeof(ref.path)); r.text(ref.name, sizeof(ref.name)); ref.frames = r.u32();
-            }
-        } else if (name == "BXFD") {
-            unsigned faded = r.u8();
-            for (unsigned k = 0; k < faded && r.ok; ++k) { unsigned n = r.u8(), ms = r.u8(); bank.pads[n % bank_pads].loop_xfade = uint8_t(std::min(ms, max_loop_xfade)); }
-        } else if (name == "BCOL") {
-            unsigned coloured = r.u8();
-            for (unsigned k = 0; k < coloured && r.ok; ++k) {
-                unsigned n = r.u8();
-                uint32_t colour = r.u32() & 0xFFFFFF;
-                if (r.ok) bank.pads[n % bank_pads].colour = colour;
-            }
-        } else if (name == "BKCL") {
-            unsigned kept = r.u8();
-            for (unsigned k = 0; k < kept && r.ok; ++k) {
-                unsigned n = r.u8();
-                uint32_t colour = r.u32() & 0xFFFFFF;
-                if (r.ok) bank.pads[n % bank_pads].kit_colour = colour;
-            }
-        } else if (name == "BSUB") {
-            unsigned routed = r.u8();
-            for (unsigned k = 0; k < routed && r.ok; ++k) {
-                unsigned n = r.u8(), out = r.u8();
-                if (r.ok && n < bank_pads && out <= 8) bank.pads[n].out = uint8_t(out);
-            }
-        } else if (name == "BSND") {
-            unsigned sending = r.u8();
-            for (unsigned k = 0; k < sending && r.ok; ++k) {
-                unsigned n = r.u8();
-                std::array<uint8_t, 4> sends {};
-                for (auto& send : sends) send = uint8_t(std::min(r.u8(), 100u));
-                if (r.ok) bank.pads[n % bank_pads].sends = sends;
-            }
-        } else if (name == "BCLD") {
-            unsigned clouded = r.u8();
-            for (unsigned k = 0; k < clouded && r.ok; ++k) read_cloud(r, bank.pads.data(), bank_pads);
-        } else if (name == "BLYR") {
-            unsigned used = r.u8();
-            for (unsigned k = 0; k < used && r.ok; ++k) read_layers(r, bank.pads.data(), bank_pads, unsigned(bank.samples.size()));
-        } else if (name == "BLCC") { // issue 66
-            unsigned own = r.u8();
-            for (unsigned k = 0; k < own && r.ok; ++k) {
-                unsigned n = r.u8(), cc = r.u8();
-                if (r.ok && n < bank_pads) bank.pads[n].layer_cc = uint8_t(std::clamp(cc, 1u, 127u));
-            }
-        } else if (name == "BPFX") {
+        if (name == "BNAM") r.text(set.name, sizeof(set.name));
+        else if (name == "BLET") set.banks[0].from = uint8_t(r.u8() % sampler_banks);
+        else if (name == "BANK") {
+            BankSet::Entry more;
+            more.from = uint8_t(r.u8() % sampler_banks);
             while (r.ok && !r.done()) {
-                unsigned k = r.u8();
-                if (k >= bank_pads) break;
-                auto& chain = bank.chains[k];
-                read_chain(r, chain);
-                for (unsigned n = pad_slots; n < max_slots; ++n) chain.slots[n] = EffectSlot {};
-                chain.size = pad_slots;
+                char part[5];
+                Reader p = r.section(part);
+                if (!r.ok || !read_bank_part(part, p, more.bank)) return false;
             }
-        }
+            if (set.banks.size() < sampler_banks) set.banks.push_back(std::move(more));
+        } else if (!read_bank_part(name, r, set.banks[0].bank)) return false;
         if (!r.ok) return false;
     }
-    for (auto& pad : bank.pads) { // a pad whose file is not listed plays nothing; nor does such a layer
-        if (pad.used() && !bank.samples[pad.sample % bank.samples.size()].used()) pad = PadSound {};
-        for (auto& l : pad.layers) if (l.used() && !bank.samples[l.sample % bank.samples.size()].used()) l = PadLayer {};
+    for (auto& e : set.banks) {
+        std::memcpy(e.bank.name, set.name, sizeof(set.name));
+        for (auto& pad : e.bank.pads) { // a pad whose file is not listed plays nothing; nor does such a layer
+            if (pad.used() && !e.bank.samples[pad.sample % e.bank.samples.size()].used()) pad = PadSound {};
+            for (auto& l : pad.layers) if (l.used() && !e.bank.samples[l.sample % e.bank.samples.size()].used()) l = PadLayer {};
+        }
     }
-    out = bank;
+    out = std::move(set);
     return true;
+}
+
+bool load_bank(const std::vector<uint8_t>& data, BankFile& out) {
+    BankSet set;
+    if (!load_banks(data, set)) return false;
+    out = set.banks[0].bank;
+    return true;
+}
+
+BankSet banks_of(const Project& project, unsigned track, uint8_t banks, const char* name) {
+    BankSet set;
+    std::snprintf(set.name, sizeof(set.name), "%s", name);
+    for (unsigned b = 0; b < sampler_banks; ++b) {
+        if (!(banks >> b & 1)) continue;
+        BankSet::Entry e;
+        e.from = uint8_t(b);
+        e.bank = bank_of(project, track, b, name);
+        if (e.bank.used()) set.banks.push_back(std::move(e));
+    }
+    return set;
 }
 
 BankFile bank_of(const Project& project, unsigned track, unsigned bank, const char* name) {
