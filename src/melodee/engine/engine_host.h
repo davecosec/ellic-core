@@ -583,6 +583,7 @@ private:
     void engine_wheel(Slot& slot, float value);
     void engine_bend(Slot& slot, float value); // -1..1
     void engine_pressure(Slot& slot, int key, float value);
+    void press_key(unsigned t, Slot& slot, unsigned key, int value, uint64_t at); // and a MIDI track's PRESSURE out
     void make_call(unsigned t, Slot& slot, const EngineCall& call); // one kept call, now
     void render_engine(unsigned t, Slot& slot, unsigned at, unsigned frames); // the engine's frames [at, at + frames)
     void play_calls(unsigned t, Slot& slot, unsigned frames);   // the engine over the whole block, each call at its frame

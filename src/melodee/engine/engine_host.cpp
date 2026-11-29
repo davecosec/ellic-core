@@ -938,16 +938,8 @@ void EngineHost::apply(const Command& c) {
         break;
     case Type::Pressure: {
         if (!slot.engine) break;
-        if (slot.kind == EngineKind::Midi && slot.base[midi_track::PressureOut] != midi_track::PressureOff && c.index < 128) { // roadmap P4 (M2)
-            bool poly = slot.base[midi_track::PressureOut] == midi_track::PressurePoly;
-            MidiOutEvent e {poly ? MidiOutEvent::Kind::PolyPressure : MidiOutEvent::Kind::ChannelPressure,
-                            uint8_t(std::clamp<int>(slot.base[midi_track::Channel], 1, 16)), uint8_t(c.index), uint8_t(std::clamp<int>(c.value, 0, 127)), 0,
-                            frame_now + block_at};
-            e.dest = midi_track::dest_of(slot.base[midi_track::Port]); e.track = c.track % track_count;
-            emit(e);
-        }
+        press_key(c.track % track_count, slot, c.index, c.value, frame_now + block_at);
         float value = std::clamp<int>(c.value, 0, 127) / 127.0f;
-        engine_pressure(slot, c.index, value);
         // The arp's notes follow the pressure of the key they came from, while it is held.
         if (slot.repeat.on) slot.repeat.press_harder(c.index, value); // Note Repeat plays the key itself: its pressure is above
         if (slot.arp.on) {
@@ -1462,6 +1454,21 @@ void EngineHost::engine_pressure(Slot& slot, int key, float value) {
     if (!keep_call(slot, call)) make_call(unsigned(&slot - slots.data()), slot, call);
 }
 
+// A key's pressure (0..127) on the track's sound and, on a MIDI track, out as its PRESSURE says (roadmap P4, M2), at
+// frame `at`: a pad's or MIDI in's as played, or its Motion lane's as Seq Record took it.
+void EngineHost::press_key(unsigned t, Slot& slot, unsigned key, int value, uint64_t at) {
+    if (!slot.engine) return;
+    value = std::clamp(value, 0, 127);
+    if (slot.kind == EngineKind::Midi && slot.base[midi_track::PressureOut] != midi_track::PressureOff && key < 128) {
+        bool poly = slot.base[midi_track::PressureOut] == midi_track::PressurePoly;
+        MidiOutEvent e {poly ? MidiOutEvent::Kind::PolyPressure : MidiOutEvent::Kind::ChannelPressure,
+                        uint8_t(std::clamp<int>(slot.base[midi_track::Channel], 1, 16)), uint8_t(key), uint8_t(value), 0, at};
+        e.dest = midi_track::dest_of(slot.base[midi_track::Port]); e.track = uint8_t(t % track_count);
+        emit(e);
+    }
+    engine_pressure(slot, int(key), value / 127.0f);
+}
+
 // The engine's frames [at, at + frames) into its buffers; a kit's pads that go apart (Sidechain's key pad, Knob FX)
 // into theirs at the same frames.
 void EngineHost::render_engine(unsigned t, Slot& slot, unsigned at, unsigned frames) {
@@ -1689,7 +1696,7 @@ void EngineHost::mod_write(unsigned t, unsigned param, unsigned pad, int value) 
     }
     if (param == motion_wheel) { if (slot.engine) engine_wheel(slot, std::clamp(value / 127.0f, 0.0f, 1.0f)); return; }
     if (param == motion_bend) { if (slot.engine) engine_bend(slot, std::clamp(value / 64.0f, -1.0f, 1.0f)); return; }
-    if (param == motion_cc) return; // issue 66: not a modulator's
+    if (param == motion_cc || param == motion_pressure) return; // issue 66: not a modulator's (nor is pressure)
     if (int which = pad_param_of(param); which >= 0) {
         if (slot.kind == EngineKind::Sampler || slot.kind == EngineKind::Keygroup) slot.sampler.move_pad(pad % sampler_pads, PadParam(which), value);
         return;
@@ -2120,6 +2127,7 @@ void EngineHost::move_lane(unsigned t, Slot& slot, unsigned param, unsigned pad,
         }
         return;
     }
+    if (param == motion_pressure) { press_key(t, slot, pad, value, seq_frame()); return; } // a held note's pressure, as taken
     if (param >= motion_pad_base) { // a kit pad's own value (a keygroup's sound's)
         if (slot.kind == EngineKind::Sampler || slot.kind == EngineKind::Keygroup) {
             EngineCall call;
@@ -2146,6 +2154,7 @@ void EngineHost::restore_lane(unsigned t, Slot& slot, unsigned param, unsigned p
     if (param == motion_wheel) { engine_wheel(slot, slot.wheel); return; }
     if (param == motion_bend) { engine_bend(slot, slot.bend); return; }
     if (param == motion_cc) return; // issue 66: the controller stays where the lane left it, as a knob would
+    if (param == motion_pressure) { press_key(t, slot, pad, 0, seq_frame()); return; } // the key let go
     if (param == motion_pad_mute) { // issue 32: the pad's mute as set
         if (slot.kind == EngineKind::Sampler || slot.kind == EngineKind::Keygroup) pad_mute_call(slot, pad % sampler_pads, (slot.pad_mutes[pad % sampler_pads / 64] >> (pad % 64)) & 1);
         return;

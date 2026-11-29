@@ -871,6 +871,58 @@ void motion() {
         for (auto v = seven; v != after.end(); ++v) CHECK(*v == 7); // and no line moving it after
     }
 }
+// Seq Record's pressure lane (model/strip.h motion_pressure): a held note's pressure plays back on its key at its
+// point's tick, on a MIDI track out as its PRESSURE says (poly, channel, or not at all).
+void pressure_lane() {
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    load_sound(project->tracks[0], EngineKind::Midi, 0);
+    auto& t = project->tracks[0];
+    t.params[midi_track::Port] = midi_track::UsbC; t.params[midi_track::Channel] = 3;
+    t.params[midi_track::PressureOut] = midi_track::PressurePoly;
+    auto& p = bank->at[0][0];
+    p.length = project->bar_ticks();
+    Event note; note.key = 60; note.length = ticks_per_quarter;
+    CHECK(p.add(note));
+    auto point = [](uint32_t tick, int value) {
+        MotionPoint m; m.tick = tick; m.param = uint8_t(motion_pressure); m.pad = 60; m.value = int16_t(value); return m;
+    };
+    CHECK(p.write_motion(point(ticks_per_quarter / 4, 90)) && p.write_motion(point(ticks_per_quarter, 0)));
+    CHECK(lane_own(*project, 0, motion_pressure, 60) == 0);
+    EngineHost host;
+    host.load(*project, *bank);
+    host.set_audio_format(44100, 384);
+    host.send({Command::Type::Play, 0, 0, 0, 0});
+    std::vector<int32_t> out(256);
+    std::vector<MidiOutEvent> got;
+    auto run = [&](unsigned blocks) {
+        for (unsigned b = 0; b < blocks; ++b) {
+            host.render(out.data(), 128, 1);
+            MidiOutEvent e;
+            while (host.take_midi(e)) got.push_back(e);
+        }
+    };
+    using K = MidiOutEvent::Kind;
+    auto all = [&](K kind) { std::vector<MidiOutEvent> v; for (const auto& e : got) if (e.kind == kind) v.push_back(e); return v; };
+    run(680); // most of a bar at 120 BPM (88200 frames), the next pass's note not yet
+    auto on = all(K::NoteOn), poly = all(K::PolyPressure);
+    CHECK(on.size() == 1 && poly.size() == 2 && all(K::ChannelPressure).empty());
+    if (on.size() == 1 && poly.size() == 2) {
+        CHECK(poly[0].a == 60 && poly[0].b == 90 && poly[0].channel == 3 && poly[1].a == 60 && poly[1].b == 0);
+        const int64_t quarter = 22050, early = int64_t(poly[0].frame) - int64_t(on[0].frame) - quarter / 4;
+        CHECK(early > -130 && early < 130); // a sixteenth after the note, as recorded
+        CHECK(std::llabs(int64_t(poly[1].frame) - int64_t(on[0].frame) - quarter) < 130);
+    }
+    got.clear();
+    host.send({Command::Type::Param, 0, 0, uint16_t(midi_track::PressureOut), int16_t(midi_track::PressureChannel)});
+    run(690); // the next pass: the track's channel pressure
+    auto channel = all(K::ChannelPressure);
+    CHECK(all(K::PolyPressure).empty() && channel.size() == 2 && !channel.empty() && channel[0].b == 90);
+    got.clear();
+    host.send({Command::Type::Param, 0, 0, uint16_t(midi_track::PressureOut), int16_t(midi_track::PressureOff)});
+    run(690);
+    CHECK(all(K::PolyPressure).empty() && all(K::ChannelPressure).empty() && all(K::NoteOn).size() == 1);
+}
 // Freeze plan F3: an audio track's take lives in its pattern (a pattern with one is not empty) and goes through a
 // file with the track's settings; a take on a track that is not an audio track is dropped.
 void audio_takes() {
@@ -10831,6 +10883,7 @@ int main() {
     arrange();
     audio_takes();
     motion();
+    pressure_lane();
     note_mutes();
     pad_mute_lane();
     layouts();
