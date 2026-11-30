@@ -9901,6 +9901,7 @@ void mpc_project_save_changes() {
     auto after_patterns = std::make_unique<PatternBank>(*before_patterns);
     auto& pad = after->tracks[0].pads[0];
     pad.level = 127; pad.play = PadPlay::Gate; pad.reverse = true; pad.group = 3; pad.attack = 50; pad.filter = PadFilter::Lpf4; pad.end = 22050;
+    pad.start = 1500; // under Loop Lock: LoopStart with it, as the stock app writes it
     after->tempo = 900;
     after->tracks[0].mix.pan = -50;
     Event hit;
@@ -9921,6 +9922,21 @@ void mpc_project_save_changes() {
     CHECK(synth->find("ampEnvelope")->find("Decay")->find("value0")->text == "0.05000000074505806"); // untouched
     Value* layer = &instrument->find("layersv")->items[0];
     CHECK(layer->find("direction")->text == "1" && layer->find("sliceInfo")->find("End")->text == "22050");
+    CHECK(layer->find("sliceInfo")->find("Start")->text == "1500" && layer->find("sliceInfo")->find("LoopStart")->text == "1500");
+    { // without Loop Lock a Start leaves LoopStart where it is
+        Document free_doc;
+        CHECK(parse(text, free_doc).empty());
+        auto unlocked = std::make_unique<Project>(*before);
+        unlocked->tracks[0].pads[0].loop_lock = false;
+        auto moved = std::make_unique<Project>(*unlocked);
+        moved->tracks[0].pads[0].start = 700;
+        MpcProjectMap free_map = map;
+        MpcSave free_save;
+        save_into_mpc_project(free_doc, free_map, *unlocked, *before_patterns, *moved, *before_patterns, free_save);
+        const Value& slice = *free_doc.root.find("data")->find("tracks")->items[0].find("program")->find("drum")->find("instruments")
+                                 ->items[0].find("layersv")->items[0].find("sliceInfo");
+        CHECK(slice.find("Start")->text == "700" && slice.find("LoopStart")->text == "0");
+    }
     CHECK(data->find("masterTempo")->text == "90.0" && data->find("tracks")->items[0].find("program")->find("mixable")->find("pan")->text == "0.0");
     Value* sequence = data->find("sequences")->items[0].find("value");
     CHECK(sequence->find("lengthPulses")->text == "7680" && sequence->find("lengthBars")->text == "2" && sequence->find("loopEndBar")->text == "2");

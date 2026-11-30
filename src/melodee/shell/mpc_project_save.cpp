@@ -111,6 +111,9 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
         if (a.start != b.start) put(at(slice, {"Start"}), frames(a.start));
         if (a.end != b.end) put(at(slice, {"End"}), frames(a.end));
         if (a.loop_start != b.loop_start) put(at(slice, {"LoopStart"}), frames(a.loop_start));
+        // Under Loop Lock the stock app sets LoopStart to a Start it moves (1.4.0.8: 66 -> 3175 with Start 0 -> 3175);
+        // an untouched pad keeps the LoopStart its file has.
+        if (a.loop_lock && a.start != b.start) put(at(slice, {"LoopStart"}), frames(a.start));
         if (a.reverse != b.reverse) put(layer->find("direction"), a.reverse ? 1 : 0);
     }
     const int layer_coarse = layer && !m.layered ? int(at(layer, {"coarseTune"}) ? at(layer, {"coarseTune"})->integer() : 0) : 0;
