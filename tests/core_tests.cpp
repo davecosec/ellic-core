@@ -9937,6 +9937,24 @@ void mpc_project_save_changes() {
                                  ->items[0].find("layersv")->items[0].find("sliceInfo");
         CHECK(slice.find("Start")->text == "700" && slice.find("LoopStart")->text == "0");
     }
+    { // an end moved to the sample's end (0 in the model): the WAV file's length, as the stock app writes it, never 0
+        auto cut = std::make_unique<Project>(*before);
+        cut->tracks[0].pads[0].end = 30000;
+        auto whole = std::make_unique<Project>(*cut);
+        whole->tracks[0].pads[0].end = 0;
+        for (const bool known : {true, false}) {
+            Document end_doc;
+            CHECK(parse(text, end_doc).empty());
+            MpcProjectMap end_map = map;
+            MpcSave end_save;
+            save_into_mpc_project(end_doc, end_map, *cut, *before_patterns, *whole, *before_patterns, end_save,
+                                  known ? std::function<uint32_t(const std::string&)>([](const std::string&) { return 50000u; }) : nullptr);
+            const Value& slice = *end_doc.root.find("data")->find("tracks")->items[0].find("program")->find("drum")->find("instruments")
+                                     ->items[0].find("layersv")->items[0].find("sliceInfo");
+            CHECK(known ? slice.find("End")->text == "50000" && end_save.left_out == 0  // its length
+                        : slice.find("End")->text == "44100" && end_save.left_out == 1); // not known: the file's, counted
+        }
+    }
     CHECK(data->find("masterTempo")->text == "90.0" && data->find("tracks")->items[0].find("program")->find("mixable")->find("pan")->text == "0.0");
     Value* sequence = data->find("sequences")->items[0].find("value");
     CHECK(sequence->find("lengthPulses")->text == "7680" && sequence->find("lengthBars")->text == "2" && sequence->find("loopEndBar")->text == "2");

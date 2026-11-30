@@ -100,7 +100,9 @@ void put_flag(Value* v, bool on) {
 }
 
 // The pad's fields that the file holds, written where they changed; true when the pad differs in any other way.
-bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, const PadSound& b, const PadSound& a) {
+// `sample_end`: the sample's length in the file's frames, for an end at the sample's end (0 in the model); 0 unknown.
+bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, const PadSound& b, const PadSound& a, uint32_t sample_end) {
+    bool left_out = false;
     Value* synth = instrument.find("synthSection");
     Value* amp = at(synth, {"ampEnvelope"});
     Value* filter = at(synth, {"filterData", "value0"});
@@ -109,7 +111,12 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
     auto frames = [&](uint32_t f) { return double(f) / (m.to_model > 0 ? m.to_model : 1); };
     if (!m.layered && layer) {
         if (a.start != b.start) put(at(slice, {"Start"}), frames(a.start));
-        if (a.end != b.end) put(at(slice, {"End"}), frames(a.end));
+        // The stock app writes the sample's length for an end at the sample's end, never 0 (an End of 0 is no sound).
+        if (a.end != b.end) {
+            if (a.end) put(at(slice, {"End"}), frames(a.end));
+            else if (sample_end) put(at(slice, {"End"}), sample_end);
+            else left_out = true;
+        }
         if (a.loop_start != b.loop_start) put(at(slice, {"LoopStart"}), frames(a.loop_start));
         // Under Loop Lock the stock app sets LoopStart to a Start it moves (1.4.0.8: 66 -> 3175 with Start 0 -> 3175);
         // an untouched pad keeps the LoopStart its file has.
@@ -156,7 +163,7 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
     }
     if (a.own_tempo != b.own_tempo && a.own_tempo) put(instrument.find("tempo"), a.own_tempo / 10.0);
     // What else a pad holds and the file does not take from here.
-    return a.sample != b.sample || a.link != b.link || a.offset != b.offset || a.gain != b.gain || a.beats != b.beats
+    return left_out || a.sample != b.sample || a.link != b.link || a.offset != b.offset || a.gain != b.gain || a.beats != b.beats
         || a.low_velocity != b.low_velocity || a.high_velocity != b.high_velocity;
 }
 
@@ -396,7 +403,9 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
             Value& instrument = instruments->items[size_t(pm.instrument)];
             Value* layers = instrument.find("layersv");
             Value* layer = layers && pm.layer >= 0 && size_t(pm.layer) < layers->items.size() ? &layers->items[size_t(pm.layer)] : nullptr;
-            if (save_pad(instrument, layer, pm, was, a.pads[n])) ++report.left_out;
+            uint32_t sample_end = 0; // an end moved to the sample's end: its WAV file's length
+            if (!a.pads[n].end && was.end && frames) sample_end = frames(after.samples[a.pads[n].sample % sample_slots].path);
+            if (save_pad(instrument, layer, pm, was, a.pads[n], sample_end)) ++report.left_out;
             ++report.pads;
         }
         for (unsigned p = 0; p < pattern_count; ++p) {
