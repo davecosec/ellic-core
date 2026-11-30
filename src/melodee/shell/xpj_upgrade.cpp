@@ -354,4 +354,46 @@ bool apply_stock_midi(Value& data, const StockMidi& midi) {
     return changed;
 }
 
+bool apply_new_project_defaults(Value& data, const NewProjectDefaults& defaults) {
+    bool changed = false;
+    auto set_number = [&changed](Value* v, double n) {
+        if (!v || !v->is_number()) return;
+        const std::string before = v->text;
+        v->set_number(n);
+        changed |= v->text != before;
+    };
+    auto set_integer = [&changed](Value* v, int64_t n) {
+        if (!v || !v->is_number() || (v->integer() == n && v->text.find_first_of(".eE") == std::string::npos)) return;
+        v->set_integer(n);
+        changed = true;
+    };
+    set_number(data.find("masterTempo"), defaults.tempo);
+    if (Value* master = data.find("masterTempoEnabled"); master && master->is_bool() && master->boolean() != defaults.master_tempo) {
+        master->set_bool(defaults.master_tempo);
+        changed = true;
+    }
+    // A 0-127 entry as the stock app stores it in an envelope: a float's value, written as a double.
+    auto level = [](double v) { return double(float(v) / 127.0f); };
+    Value* tracks = data.find("tracks");
+    if (!tracks || !tracks->is_array()) return changed;
+    for (auto& track : tracks->items) {
+        set_integer(find_path(track, {"midiMonitorable", "state"}), defaults.midi_monitor);
+        const Value* type = find_path(track, {"program", "type"});
+        if (!type || !type->is_number() || type->integer(-1) != 0) continue; // a drum track's program; not a submix's or output's
+        if (defaults.fixed_colour) set_integer(track.find("colour"), defaults.colour);
+        Value* instruments = find_path(track, {"program", "drum", "instruments"});
+        if (!instruments || !instruments->is_array()) continue;
+        for (auto& pad : instruments->items) {
+            Value* synth = pad.find("synthSection");
+            if (!synth) continue;
+            set_integer(find_path(*synth, {"filterData", "value0", "filterType"}), defaults.filter_type);
+            for (const char* envelope : {"ampEnvelope", "filterEnvelope"}) {
+                set_number(find_path(*synth, {envelope, "Attack", "value0"}), level(defaults.env_attack));
+                set_number(find_path(*synth, {envelope, "Decay", "value0"}), level(defaults.env_decay));
+            }
+        }
+    }
+    return changed;
+}
+
 } // namespace melodee::xpj

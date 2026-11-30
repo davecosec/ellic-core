@@ -73,4 +73,24 @@ struct StockMidi {
 // Into the project's `data` in place: true when anything changed.
 bool apply_stock_midi(Value& data, const StockMidi& midi);
 
+// What the stock app's New Project takes from its settings file's Project Defaults entries (stock 1.4.0.8 with every
+// entry set off its factory value; sample-purist reference/session-1/FINDINGS.md, "New Project and the Project
+// Defaults"): the project's tempo and whether it is the master tempo, the drum track's colour while the fixed track
+// colour is on, every track's MIDI monitor, and on every drum pad the filter type and the amp and filter envelopes'
+// Attack and Decay. Each default here is the factory's, which leaves the stock app's blank as it is. Its New Project
+// reads no other entry into the project (not the swing, sequence length or loop, polyphony, Q-Link mode, audio
+// monitor, pad levels, Sustain or Release).
+struct NewProjectDefaults {
+    double tempo = 128.0;         // defaultTempo: data.masterTempo
+    bool master_tempo = false;    // defaultMasterTempo: data.masterTempoEnabled
+    bool fixed_colour = false;    // useFixedTrackColour: the drum track takes `colour`, else keeps the blank's
+    int64_t colour = 2733428;     // defaultTrackRowColour
+    int64_t midi_monitor = 2;     // defaultMidiMonitorState: every track's midiMonitorable.state
+    int64_t filter_type = 29;     // defaultDrumAndKeygroupFilter (29 Classic)
+    double env_attack = 1;        // defaultEnvAttack, 0-127: Attack's value0 = the value / 127 as a float
+    double env_decay = 6;         // defaultEnvDecay, as Attack
+};
+// Into a new project's `data` in place: true when anything changed.
+bool apply_new_project_defaults(Value& data, const NewProjectDefaults& defaults);
+
 } // namespace melodee::xpj

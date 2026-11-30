@@ -10402,6 +10402,56 @@ void xpj_stock_writes() {
     CHECK(drum.find("midiInputRoute")->find("inputChannel")->text == "0");
 }
 
+// What the stock app's New Project takes from its settings' Project Defaults (shell/xpj_upgrade.h): stock 1.4.0.8's
+// blank as the factory entries left it, then as it wrote it with the entries changed.
+void xpj_new_project_defaults() {
+    using namespace melodee::xpj;
+    const std::string pad = "{\"synthSection\":{\"filterData\":{\"value0\":{\"filterType\":29}},"
+        "\"ampEnvelope\":{\"Attack\":{\"value0\":0.007874015718698502},\"Decay\":{\"value0\":0.04724409431219101},"
+        "\"Sustain\":{\"value0\":1.0},\"Release\":{\"value0\":0.0}},"
+        "\"filterEnvelope\":{\"Attack\":{\"value0\":0.007874015718698502},\"Decay\":{\"value0\":0.04724409431219101}}}}";
+    const std::string text = "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\"data\":{\"masterTempoEnabled\":false,"
+        "\"masterTempo\":128.0,\"tracks\":["
+        "{\"colour\":5374207,\"midiMonitorable\":{\"state\":2},\"program\":{\"type\":0,\"drum\":{\"instruments\":[" + pad + "," + pad + "]}}},"
+        "{\"colour\":16739607,\"midiMonitorable\":{\"state\":2},\"program\":{\"type\":8}}]}}";
+    Document d;
+    CHECK(parse(text, d).empty());
+    Value& data = *d.root.find("data");
+    const std::string blank = write(d);
+    CHECK(!apply_new_project_defaults(data, NewProjectDefaults {})); // the factory entries: the blank as stock wrote it
+    CHECK(write(d) == blank);
+    NewProjectDefaults changed; // the entries of the stock run, and what stock wrote from them
+    changed.tempo = 111.0;
+    changed.master_tempo = true;
+    changed.fixed_colour = true;
+    changed.colour = 16711680;
+    changed.midi_monitor = 1;
+    changed.filter_type = 3;
+    changed.env_attack = 11;
+    changed.env_decay = 16;
+    CHECK(apply_new_project_defaults(data, changed) && !apply_new_project_defaults(data, changed));
+    CHECK(data.find("masterTempo")->text == "111.0" && data.find("masterTempoEnabled")->boolean());
+    const Value& drum = data.find("tracks")->items[0];
+    const Value& submix = data.find("tracks")->items[1];
+    CHECK(drum.find("colour")->text == "16711680" && submix.find("colour")->text == "16739607"); // the drum track only
+    CHECK(drum.find("midiMonitorable")->find("state")->text == "1" && submix.find("midiMonitorable")->find("state")->text == "1");
+    for (const auto& p : drum.find("program")->find("drum")->find("instruments")->items) {
+        const Value& synth = *p.find("synthSection");
+        CHECK(synth.find("filterData")->find("value0")->find("filterType")->text == "3");
+        for (const char* envelope : {"ampEnvelope", "filterEnvelope"}) {
+            CHECK(synth.find(envelope)->find("Attack")->find("value0")->text == "0.08661417663097382");
+            CHECK(synth.find(envelope)->find("Decay")->find("value0")->text == "0.12598425149917603");
+        }
+        CHECK(synth.find("ampEnvelope")->find("Sustain")->find("value0")->text == "1.0"); // Sustain and Release not read
+        CHECK(synth.find("ampEnvelope")->find("Release")->find("value0")->text == "0.0");
+    }
+    NewProjectDefaults off = changed; // the fixed colour off: the drum track keeps its colour
+    off.fixed_colour = false;
+    off.colour = 255;
+    CHECK(!apply_new_project_defaults(data, off) && drum.find("colour")->text == "16711680");
+    CHECK(apply_new_project_defaults(data, NewProjectDefaults {}) && data.find("masterTempo")->text == "128.0");
+}
+
 void xpj_document_round_trip() {
     using namespace melodee::xpj;
     const std::string text = "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\n\"data\": {\n\"version\": 31,\n"
@@ -11551,6 +11601,7 @@ int main() {
     xpj_document_round_trip();
     xpj_upgrade_layout();
     xpj_stock_writes();
+    xpj_new_project_defaults();
     mpc_project_save_changes();
     mpc_project_save_new_parts();
     mpc_project_save_stock_facts();
