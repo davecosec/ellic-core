@@ -9959,17 +9959,19 @@ void xpj_upgrade_layout() {
                             "\"Decay\":{\"value0\":0.04724400117993355}}},\"layersv\":[{\"sampleName\":\"%s\"}],\"userSelectableWarpPoolIndex\":14}";
     auto pad_with = [&](const char* sample) { char text[512]; std::snprintf(text, sizeof text, pad.c_str(), sample); return std::string(text); };
     const std::string old_text =
-        "ACVS\n0.1.0.1230\nSerialisableProjectData\njson\nLinux\n{\"data\":{\"version\":27,\"gone\":1,"
+        "ACVS\n0.1.0.1230\nSerialisableProjectData\njson\nOSX\n{\"data\":{\"version\":27,\"gone\":1,"
         "\"scene\":{\"mapping\":[[\"B,0,2,Local,no\"]],\"value\":[[0.20000000298023225]]},"
         "\"tracks\":[{\"version\":5,\"volume\":0.7079457640647888,\"name\":\"Zed\",\"solo\":false,\"samples\":[{\"name\":\"Kick\"}],"
         "\"program\":{\"version\":5,\"drum\":{\"instruments\":[" + pad_with("Kick") + "," + pad_with("") + "]}}},"
         "{\"version\":5,\"name\":\"Alpha\",\"program\":{\"version\":5,\"drum\":{\"inserts\":[{\"plugin\":{\"description\":{"
         "\"name\":\"Colour Compressor\",\"descriptiveName\":\"Colour Compressor\",\"fileOrIdentifier\":\"Colour Compressor\",\"uid\":1128492400}}}]}}}],"
-        "\"sequences\":[{\"key\":17,\"value\":{\"name\":\"Sequence 18\"}}],"
+        "\"sequences\":[{\"key\":2,\"value\":{\"name\":\"Sequence 03\"}},{\"key\":17,\"value\":{\"name\":\"Sequence 18\"}},"
+        "{\"key\":0,\"value\":{\"name\":\"Sequence 01\"}},{\"key\":4,\"value\":{\"name\":\"Sequence 05\"}},"
+        "{\"key\":1,\"value\":{\"name\":\"Sequence 02\"}},{\"key\":3,\"value\":{\"name\":\"Sequence 04\"}}],"
         "\"clipPlayerData\":{\"clipPlayerTransportState\":[[{\"key\":0,\"value\":1}],[{\"key\":0,\"value\":2}]]}}}";
     Document d;
     CHECK(parse(old_text, d).empty() && needs_upgrade(d, schema));
-    CHECK(upgrade(d, schema) && !needs_upgrade(d, schema) && d.header[1] == "1.4.0.8");
+    CHECK(upgrade(d, schema) && !needs_upgrade(d, schema) && d.header[1] == "1.4.0.8" && d.header[4] == "Linux");
     const Value& data = *d.root.find("data");
     std::vector<std::string> keys;
     for (const auto& m : data.members) keys.push_back(m.first);
@@ -9985,7 +9987,7 @@ void xpj_upgrade_layout() {
     const Value& kick = program.find("drum")->find("instruments")->items[0];
     const Value& empty = program.find("drum")->find("instruments")->items[1];
     CHECK(kick.find("version")->text == "29" && kick.find("velocityScale")->text == "1.0" && !kick.find("userSelectableWarpPoolIndex"));
-    CHECK(kick.find("midiOutChannel")->text == "0" && kick.find("triggerMode")->text == "0"); // app 0.1.0's numbering
+    CHECK(kick.find("midiOutChannel")->text == "1" && kick.find("triggerMode")->text == "0"); // the channel: apply_stock_midi
     auto attack = [](const Value& p) { return p.find("synthSection")->find("ampEnvelope")->find("Attack")->find("value0")->text; };
     auto decay = [](const Value& p) { return p.find("synthSection")->find("ampEnvelope")->find("Decay")->find("value0")->text; };
     CHECK(attack(kick) == "0.015748031437397003" && decay(kick) == "0.04724400117993355"); // a pad with a sound keeps its own
@@ -9995,7 +9997,9 @@ void xpj_upgrade_layout() {
     const Value& description = *insert->items[0].find("plugin")->find("description");
     CHECK(description.find("name")->text == "Color Compressor" && description.find("fileOrIdentifier")->text == "Color Compressor"
           && description.find("uid")->text == "1128484176");
-    CHECK(data.find("sequences")->items[0].find("value")->find("name")->text == "Seq B02");
+    std::vector<std::string> sequences; // in the stock app's map order: 17 shares 4's bucket of 13, in front of it
+    for (const auto& s : data.find("sequences")->items) sequences.push_back(s.find("value")->find("name")->text);
+    CHECK((sequences == std::vector<std::string> {"Seq B02", "Seq A05", "Seq A04", "Seq A03", "Seq A02", "Seq A01"}));
     const Value& player = *data.find("clipPlayerData");
     CHECK(player.members.size() == 2 && player.find("version")->text == "1");
     const auto& map = player.find("trackClipTransportMap")->items; // keyed by track name, in name order
@@ -10005,6 +10009,56 @@ void xpj_upgrade_layout() {
     CHECK(scene.find("value")->items[0].items.size() == 265 && scene.find("value")->items[0].items[0].text == "0.20000000298023225");
     Document again;
     CHECK(parse(write(d), again).empty() && !upgrade(again, schema)); // current now: nothing more to do
+}
+
+// The stock app's map order and the MIDI settings it writes into every project (shell/xpj_upgrade.h).
+void xpj_stock_writes() {
+    using namespace melodee::xpj;
+    // Stock 1.4.0.8's factory temp project lists its 64 sequences as a Mac's map had them; the stock app wrote them so.
+    const std::vector<int64_t> mac {112, 96, 87, 71, 55, 86, 39, 85, 38, 84, 37, 83, 36, 82, 35, 81, 34, 80, 33, 32, 69, 119,
+                                    22, 68, 118, 21, 67, 117, 20, 66, 116, 19, 65, 115, 18, 54, 7, 64, 114, 17, 53, 103, 6, 113,
+                                    16, 52, 102, 5, 51, 101, 4, 50, 100, 3, 49, 99, 2, 48, 98, 1, 70, 23, 97, 0};
+    const std::vector<int64_t> stock {119, 118, 117, 116, 115, 39, 98, 38, 97, 37, 96, 52, 23, 82, 51, 22, 81, 50, 21, 80, 0, 1,
+                                      2, 32, 3, 16, 33, 4, 17, 34, 5, 64, 18, 35, 6, 65, 48, 19, 36, 7, 66, 49, 20, 53, 112, 54,
+                                      113, 55, 114, 67, 68, 69, 70, 71, 83, 84, 85, 86, 87, 99, 100, 101, 102, 103};
+    CHECK(stock_map_order(mac) == stock && stock_map_order(stock) == stock); // its own order stays
+    CHECK((stock_map_order({0, 1, 2, 11}) == std::vector<int64_t> {11, 2, 1, 0}) && stock_map_order({}).empty());
+    std::vector<int64_t> many, grown; // past 13 keys the map grows to 29 buckets and turns its list round
+    for (int64_t k = 0; k <= 26; ++k) many.push_back(k);
+    for (int64_t k = 26; k >= 13; --k) grown.push_back(k);
+    for (int64_t k = 0; k <= 12; ++k) grown.push_back(k);
+    CHECK(stock_map_order(many) == grown); // as GCC 16's std::unordered_map<int, ...> gives them
+    const std::string port = "{\"type\":%d,\"deviceName\":\"%s\",\"deviceId\":\"%s\",\"os\":\"OSX\"}";
+    auto route = [&](int type, const char* name, const char* id) { char t[160]; std::snprintf(t, sizeof t, port.c_str(), type, name, id); return std::string(t); };
+    const std::string text = "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\"data\":{\"tracks\":["
+        "{\"midiInputRoute\":{\"inputPort\":" + route(0, "External MIDI", "16-0") + ",\"inputChannel\":1},"
+        "\"midiOutputRoute\":{\"outputPort\":" + route(1, "External MIDI", "16-0") + ",\"outputChannel\":2},"
+        "\"program\":{\"drum\":{\"instruments\":[{\"midiOutChannel\":1},{\"midiOutChannel\":0}]}}},"
+        "{\"midiInputRoute\":{\"inputPort\":" + route(0, "All Ports", "") + ",\"inputChannel\":4},"
+        "\"midiOutputRoute\":{\"outputPort\":" + route(1, "<none>", "") + ",\"outputChannel\":0},"
+        "\"program\":{\"drum\":{\"instruments\":[{\"midiOutChannel\":1}]}}}]}}";
+    Document d;
+    CHECK(parse(text, d).empty());
+    Value& data = *d.root.find("data");
+    StockMidi usb;
+    usb.port_name = "USB MIDI Port";
+    usb.port_id = "28-0";
+    usb.in_channel = 3;
+    usb.out_channel = 5;
+    CHECK(apply_stock_midi(data, usb) && !apply_stock_midi(data, usb));
+    const Value& drum = data.find("tracks")->items[0];
+    const Value& submix = data.find("tracks")->items[1];
+    auto in = [](const Value& t, const char* key) { return t.find("midiInputRoute")->find("inputPort")->find(key)->text; };
+    auto out = [](const Value& t, const char* key) { return t.find("midiOutputRoute")->find("outputPort")->find(key)->text; };
+    CHECK(in(drum, "deviceName") == "USB MIDI Port" && in(drum, "deviceId") == "28-0" && in(drum, "os") == "Linux");
+    CHECK(out(drum, "deviceName") == "USB MIDI Port" && out(drum, "deviceId") == "28-0" && out(drum, "os") == "Linux");
+    CHECK(drum.find("midiInputRoute")->find("inputChannel")->text == "3" && drum.find("midiOutputRoute")->find("outputChannel")->text == "2");
+    for (const auto& pad : drum.find("program")->find("drum")->find("instruments")->items) CHECK(pad.find("midiOutChannel")->text == "5");
+    CHECK(in(submix, "deviceName") == "All Ports" && in(submix, "deviceId").empty() && in(submix, "os") == "Linux" && out(submix, "os") == "Linux");
+    CHECK(submix.find("midiInputRoute")->find("inputChannel")->text == "4"); // no device: its channel and pads stay
+    CHECK(submix.find("program")->find("drum")->find("instruments")->items[0].find("midiOutChannel")->text == "1");
+    CHECK(apply_stock_midi(data, StockMidi {}) && in(drum, "deviceName") == "External MIDI" && in(drum, "deviceId") == "20-0");
+    CHECK(drum.find("midiInputRoute")->find("inputChannel")->text == "0");
 }
 
 void xpj_document_round_trip() {
@@ -11155,6 +11209,7 @@ void recall_lengths() {
 int main() {
     xpj_document_round_trip();
     xpj_upgrade_layout();
+    xpj_stock_writes();
     mpc_project_save_changes();
     mpc_project_save_new_parts();
     bank_sets();

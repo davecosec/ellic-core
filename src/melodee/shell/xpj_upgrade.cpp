@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/xpj_upgrade.h"
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <utility>
 
 namespace melodee::xpj {
@@ -65,17 +67,30 @@ void stock_changes(Value& data, int64_t from) {
             std::snprintf(text, sizeof text, "Seq %c%02d", char('A' + k / 16), int(k % 16 + 1));
             name->text = text;
         }
+    // Sequences in the order the stock app's map gives them (a file written on a Mac lists them in another).
+    if (Value* sequences = data.find("sequences"); sequences && sequences->is_array()) {
+        std::vector<int64_t> keys;
+        for (const auto& sequence : sequences->items)
+            if (const Value* key = sequence.find("key"); key && key->is_number() && key->text.find_first_of(".eE") == std::string::npos)
+                keys.push_back(key->integer());
+        std::vector<int64_t> sorted = keys;
+        std::sort(sorted.begin(), sorted.end());
+        if (keys.size() == sequences->items.size() && std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end()) {
+            const auto order = stock_map_order(std::move(sorted));
+            std::vector<Value> items;
+            items.reserve(order.size());
+            for (const int64_t key : order)
+                items.push_back(std::move(sequences->items[size_t(std::find(keys.begin(), keys.end(), key) - keys.begin())]));
+            sequences->items = std::move(items);
+        }
+    }
     if (tracks && tracks->is_array())
         for (auto& track : tracks->items) {
-            if (from <= 27) // app 0.1.0 counted the MIDI in channel and pads' MIDI out channel from 1
-                if (Value* channel = find_path(track, {"midiInputRoute", "inputChannel"}); channel && channel->integer() == 1) channel->set_integer(0);
             Value* instruments = find_path(track, {"program", "drum", "instruments"});
             if (!instruments || !instruments->is_array()) continue;
             for (auto& pad : instruments->items) {
-                if (from <= 27) {
-                    if (Value* channel = pad.find("midiOutChannel"); channel && channel->integer() == 1) channel->set_integer(0);
+                if (from <= 27)
                     if (Value* trigger = pad.find("triggerMode"); trigger && trigger->integer() == 3) trigger->set_integer(0);
-                }
                 bool sounds = false;
                 if (const Value* layers = pad.find("layersv"); layers && layers->is_array())
                     for (const auto& layer : layers->items)
@@ -207,6 +222,7 @@ std::string read_schema(std::string_view text, UpgradeSchema& out) {
     if (document.header.size() < 2) return "no header";
     out = UpgradeSchema {};
     out.app = document.header[1];
+    if (document.header.size() > 4) out.platform = document.header[4];
     const Value* patterns = document.root.find("patterns");
     if (!patterns || !patterns->is_array()) return "no patterns";
     for (const auto& p : patterns->items) {
@@ -239,7 +255,94 @@ bool upgrade(Document& document, const UpgradeSchema& schema) {
     document.root = laid_out(std::move(document.root), path, schema);
     if (Value* upgraded = document.root.find("data")) stock_after(*upgraded);
     if (document.header.size() > 1) document.header[1] = schema.app;
+    if (document.header.size() > 4 && !schema.platform.empty()) document.header[4] = schema.platform;
     return true;
+}
+
+std::vector<int64_t> stock_map_order(std::vector<int64_t> keys) {
+    // libstdc++'s bucket counts as an empty map fills: 13 from the first key, then the next once the keys would
+    // outnumber the buckets (its _Prime_rehash_policy, load factor 1; the same with GCC 16).
+    static constexpr size_t growth[] {13, 29, 59, 127, 257, 541, 1109, 2357, 5087, 10273, 20753, 42043, 85229, 172933};
+    std::sort(keys.begin(), keys.end());
+    if (keys.empty() || keys.size() > growth[std::size(growth) - 1]) return keys;
+    // Its singly linked list: node n holds keys[n]; `head` stands for its _M_before_begin; a bucket holds the node
+    // before its first one (head for the list's first bucket), `none` when empty.
+    constexpr size_t none = size_t(-1);
+    const size_t head = keys.size();
+    std::vector<size_t> next(keys.size() + 1, none);
+    std::vector<size_t> buckets;
+    size_t grown = 0;
+    auto bucket = [&](size_t node) { return size_t(uint64_t(keys[node]) % buckets.size()); }; // std::hash<int>: the value
+    for (size_t node = 0; node < keys.size(); ++node) {
+        if (buckets.empty() || node + 1 > buckets.size()) { // _M_rehash_aux for unique keys
+            std::vector<size_t> fresh(buckets.empty() ? growth[0] : growth[++grown], none);
+            buckets.swap(fresh);
+            size_t at = next[head], first_bucket = 0;
+            next[head] = none;
+            while (at != none) {
+                const size_t after = next[at], b = bucket(at);
+                if (buckets[b] == none) {
+                    next[at] = next[head];
+                    next[head] = at;
+                    buckets[b] = head;
+                    if (next[at] != none) buckets[first_bucket] = at;
+                    first_bucket = b;
+                } else {
+                    next[at] = next[buckets[b]];
+                    next[buckets[b]] = at;
+                }
+                at = after;
+            }
+        }
+        const size_t b = bucket(node); // _M_insert_bucket_begin
+        if (buckets[b] != none) {
+            next[node] = next[buckets[b]];
+            next[buckets[b]] = node;
+        } else {
+            next[node] = next[head];
+            next[head] = node;
+            if (next[node] != none) buckets[bucket(next[node])] = node;
+            buckets[b] = head;
+        }
+    }
+    std::vector<int64_t> order;
+    order.reserve(keys.size());
+    for (size_t at = next[head]; at != none; at = next[at]) order.push_back(keys[at]);
+    return order;
+}
+
+bool apply_stock_midi(Value& data, const StockMidi& midi) {
+    Value* tracks = data.find("tracks");
+    if (!tracks || !tracks->is_array()) return false;
+    bool changed = false;
+    auto set_text = [&changed](Value* v, const std::string& text) {
+        if (!v || !v->is_string() || v->text == text) return;
+        v->text = text;
+        changed = true;
+    };
+    auto set_integer = [&changed](Value* v, int64_t n) {
+        if (!v || !v->is_number() || (v->integer() == n && v->text.find_first_of(".eE") == std::string::npos)) return;
+        v->set_integer(n);
+        changed = true;
+    };
+    for (auto& track : tracks->items) {
+        bool device = false;
+        for (const auto [route, port] : {std::pair {"midiInputRoute", "inputPort"}, std::pair {"midiOutputRoute", "outputPort"}}) {
+            Value* p = find_path(track, {route, port});
+            if (!p || !p->is_object()) continue;
+            set_text(p->find("os"), midi.os);
+            const Value* id = p->find("deviceId");
+            if (!id || !id->is_string() || id->text.empty()) continue; // "All Ports", "<none>"
+            device = true;
+            set_text(p->find("deviceName"), midi.port_name);
+            set_text(p->find("deviceId"), midi.port_id);
+        }
+        if (!device) continue;
+        set_integer(find_path(track, {"midiInputRoute", "inputChannel"}), midi.in_channel);
+        if (Value* instruments = find_path(track, {"program", "drum", "instruments"}); instruments && instruments->is_array())
+            for (auto& pad : instruments->items) set_integer(pad.find("midiOutChannel"), midi.out_channel);
+    }
+    return changed;
 }
 
 } // namespace melodee::xpj

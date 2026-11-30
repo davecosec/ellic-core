@@ -14,10 +14,11 @@
 //   - every object's `version` as the stock app writes it;
 //   - a member an older file lacks given the value the stock app gives it;
 // and the stock app 1.4.0.8's own changes to projects of data version 27 (app 0.1.0) and 28 (1.0 to 1.3) on top,
-// found from its upgrades of 14 projects (xpj_upgrade.cpp). Numbers nothing changes keep their text. What the stock
-// app reads again from the WAV files (a sample's tempo, its load path) and its state at the time (MIDI ports, the
-// mode it opened in) stays as the file had it; so do plug-in states, which the stock app reads in their older form.
-// Plain data, no JUCE: for the store and the host tests.
+// found from its upgrades of 15 projects (xpj_upgrade.cpp), its platform in the header and its sequences in the
+// order its map gives them. Numbers nothing changes keep their text. What the stock app reads again from the WAV
+// files (a sample's tempo, its load path) and its state at the time (the mode it opened in) stays as the file had it;
+// so do plug-in states, which the stock app reads in their older form. Its MIDI settings go into every project it
+// writes, of any version: apply_stock_midi. Plain data, no JUCE: for the store and the host tests.
 namespace melodee::xpj {
 
 struct UpgradeSchema {
@@ -28,6 +29,7 @@ struct UpgradeSchema {
         std::vector<std::pair<std::string, Value>> defaults;    // what a member a file lacks is given
     };
     std::string app;                     // the app version it writes ("1.4.0.8")
+    std::string platform;                // the platform line it writes ("Linux")
     int64_t data_version = 0;            // data.version in it (31)
     std::map<std::string, Layout> layouts; // by path: "" the root, ".data", ".data.tracks[]" (array items as [])
 };
@@ -39,5 +41,26 @@ std::string read_schema(std::string_view text, UpgradeSchema& out);
 bool needs_upgrade(const Document& document, const UpgradeSchema& schema);
 // Brings `document` up to the schema in place: true when it did, false (untouched) when there was nothing to do.
 bool upgrade(Document& document, const UpgradeSchema& schema);
+
+// The order the stock app writes a map with whole-number keys in (`data.sequences`): the order of its
+// std::unordered_map (libstdc++'s: one bucket a key modulo the bucket count, which grows 13, 29, 59, 127, 257 ... as
+// it fills), filled from empty in ascending key order. Stock 1.4.0.8 wrote its factory temp project's 64 sequences
+// (in a Mac's order) so, and every project it wrote keeps that order. Distinct keys; as given when the table is too
+// small for them.
+std::vector<int64_t> stock_map_order(std::vector<int64_t> keys);
+
+// What the stock app writes into every project it writes from its MIDI settings and platform (stock 1.4.0.8; sample-
+// purist reference/session-1/FINDINGS.md, "Start and New Project"): a track whose MIDI ports name a device takes the
+// MIDI Port setting's device, its input channel the MIDI In Channel and its pads' MIDI out channel the MIDI Out
+// Channel, each as the settings file holds it; every port names the platform. The output channel stays.
+struct StockMidi {
+    std::string port_name = "External MIDI"; // the MIDI Port setting's device, as the stock app names it
+    std::string port_id = "20-0";
+    int64_t in_channel = 0;  // AC50MidiProperties.ChannelIn: 0 All, else the channel
+    int64_t out_channel = 0; // AC50MidiProperties.ChannelOut as held (its factory 0 shows as 1)
+    std::string os = "Linux";
+};
+// Into the project's `data` in place: true when anything changed.
+bool apply_stock_midi(Value& data, const StockMidi& midi);
 
 } // namespace melodee::xpj
