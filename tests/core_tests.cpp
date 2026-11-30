@@ -31,6 +31,7 @@
 #include "melodee/engine/dspreset.h"
 #include "melodee/shell/stem_writer.h"
 #include "melodee/shell/xpj_document.h"
+#include "melodee/shell/mpc_project_save.h"
 #include "melodee/shell/expansion_install.h"
 #include "melodee/engine/stream_pager.h"
 #include "melodee/shell/sample_cache.h"
@@ -9794,6 +9795,94 @@ void track_names() {
 // sequencer and its chop table, and laid on free pads for the MPC 3 export (model/slice_hits.h).
 // An MPC project's text kept whole (shell/xpj_document.h): written back byte for byte in the MPC's layout, numbers
 // keeping their text, a number set spelled as the MPC spells one.
+// A project read from an MPC Sample project written back into its own text (shell/mpc_project_save.h): what changed,
+// where it came from; muted notes, notes of pads with no note and everything untouched stay as the file had them.
+void mpc_project_save_changes() {
+    using namespace melodee::xpj;
+    const std::string text =
+        "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n"
+        "{\"data\": {\"masterTempoEnabled\": false, \"masterTempo\": 120.0, \"tracks\": [{\"name\": \"Kit\", \"program\": {"
+        "\"mixable\": {\"volume\": 0.7079457640647888, \"pan\": 0.5, \"mute\": false, \"solo\": false},"
+        "\"drum\": {\"instruments\": [{\"triggerMode\": 0, \"whichMuteGroup\": 1, \"monophonic\": true, \"coarseTune\": 0, \"fineTune\": 0,"
+        "\"loopLock\": true, \"mixable\": {\"volume\": 0.7079457640647888, \"pan\": 0.5},"
+        "\"synthSection\": {\"velocitySensitivity\": 1.0, \"ampEnvelope\": {\"Attack\": {\"value0\": 0.0}, \"Decay\": {\"value0\": 0.05000000074505806},"
+        "\"Sustain\": {\"value0\": 1.0}, \"Release\": {\"value0\": 0.0}, \"OneShot\": {\"value0\": true}, \"DecayFromEnd\": {\"value0\": true}},"
+        "\"filterData\": {\"value0\": {\"filterType\": 29, \"filterCutoff\": 1.0, \"filterResonance\": 0.0, \"filterEnvelopeAmount\": 0.0}},"
+        "\"filterEnvelope\": {\"Attack\": {\"value0\": 0.0}, \"Decay\": {\"value0\": 0.0}, \"Sustain\": {\"value0\": 0.0}, \"Release\": {\"value0\": 0.0}}},"
+        "\"layersv\": [{\"sampleFile\": \"a.wav\", \"coarseTune\": 0, \"fineTune\": 0, \"direction\": 0, \"loopMode\": 0,"
+        "\"layerLoopModeOverridesSliceLoopMode\": true, \"sliceInfo\": {\"Start\": 0, \"End\": 44100, \"LoopStart\": 0, \"LoopMode\": 0}}]}]}}}],"
+        "\"sequences\": [{\"key\": 0, \"value\": {\"name\": \"Seq A01\", \"bpm\": 120.0, \"lengthBars\": 1, \"loopEndBar\": 1, \"lengthPulses\": 3840,"
+        "\"loopEndPulses\": 3840, \"trackClipMaps\": [[{\"key\": \"Kit\", \"value\": {\"eventList\": {\"events\": ["
+        "{\"time\": 0, \"type\": 3, \"muted\": false, \"note\": {\"note\": 37, \"velocity\": 1.0, \"length\": 240, \"probability\": 100}},"
+        "{\"time\": 480, \"type\": 3, \"muted\": true, \"note\": {\"note\": 37, \"velocity\": 1.0, \"length\": 240, \"probability\": 100}},"
+        "{\"time\": 960, \"type\": 3, \"muted\": false, \"note\": {\"note\": 90, \"velocity\": 1.0, \"length\": 240, \"probability\": 100}}"
+        "]}}}]]}}]}}";
+    Document d;
+    CHECK(parse(text, d).empty());
+    const std::string untouched = write(d);
+    auto before = std::make_unique<Project>();
+    auto before_patterns = std::make_unique<PatternBank>();
+    before->tempo = 1200;
+    before->tracks[0].engine = EngineKind::Sampler;
+    before->tracks[0].pads[0].sample = 0;
+    before->tracks[0].pads[0].group = 1;
+    before_patterns->at[0][0].length = 3840;
+    Event first;
+    first.tick = 0; first.length = 240; first.key = uint8_t(sampler_first_note); first.velocity = 127;
+    before_patterns->at[0][0].events.push_back(first);
+    MpcProjectMap map;
+    map.tracks[0].json = 0; map.tracks[0].kit = true; map.tracks[0].name = "Kit";
+    map.tracks[0].pad[0].instrument = 0; map.tracks[0].pad[0].layer = 0;
+    map.tracks[0].note[0] = 37;
+    map.sequence[0] = 0;
+
+    // Nothing changed: not a byte.
+    MpcSave none;
+    save_into_mpc_project(d, map, *before, *before_patterns, *before, *before_patterns, none);
+    CHECK(write(d) == untouched && none.pads == 0 && none.patterns == 0 && none.left_out == 0);
+
+    auto after = std::make_unique<Project>(*before);
+    auto after_patterns = std::make_unique<PatternBank>(*before_patterns);
+    auto& pad = after->tracks[0].pads[0];
+    pad.level = 127; pad.play = PadPlay::Gate; pad.reverse = true; pad.group = 3; pad.attack = 50; pad.filter = PadFilter::Lpf4; pad.end = 22050;
+    after->tempo = 900;
+    after->tracks[0].mix.pan = -50;
+    Event hit;
+    hit.tick = 1920; hit.length = 120; hit.key = uint8_t(sampler_first_note); hit.velocity = 64; hit.slice = 3;
+    after_patterns->at[0][0].events.push_back(hit);
+    after_patterns->at[0][0].length = 7680;
+    MpcSave saved;
+    save_into_mpc_project(d, map, *before, *before_patterns, *after, *after_patterns, saved);
+    CHECK(saved.pads == 1 && saved.tracks == 1 && saved.patterns == 1 && saved.tempos == 1 && saved.left_out == 0);
+    Value* data = d.root.find("data");
+    Value* instrument = &data->find("tracks")->items[0].find("program")->find("drum")->find("instruments")->items[0];
+    Value* synth = instrument->find("synthSection");
+    CHECK(instrument->find("triggerMode")->text == "2" && synth->find("ampEnvelope")->find("OneShot")->find("value0")->kind == Value::Kind::False);
+    CHECK(instrument->find("whichMuteGroup")->text == "3" && instrument->find("mixable")->find("volume")->number() > 0.99);
+    CHECK(synth->find("ampEnvelope")->find("Attack")->find("value0")->text == "0.5");
+    CHECK(synth->find("filterData")->find("value0")->find("filterType")->text == "3");
+    CHECK(synth->find("filterData")->find("value0")->find("filterCutoff")->text == "1.0");        // untouched
+    CHECK(synth->find("ampEnvelope")->find("Decay")->find("value0")->text == "0.05000000074505806"); // untouched
+    Value* layer = &instrument->find("layersv")->items[0];
+    CHECK(layer->find("direction")->text == "1" && layer->find("sliceInfo")->find("End")->text == "22050");
+    CHECK(data->find("masterTempo")->text == "90.0" && data->find("tracks")->items[0].find("program")->find("mixable")->find("pan")->text == "0.0");
+    Value* sequence = data->find("sequences")->items[0].find("value");
+    CHECK(sequence->find("lengthPulses")->text == "7680" && sequence->find("lengthBars")->text == "2" && sequence->find("loopEndBar")->text == "2");
+    const auto& events = sequence->find("trackClipMaps")->items[0].items[0].find("value")->find("eventList")->find("events")->items;
+    CHECK(events.size() == 4); // the first hit again, the muted note and the unmapped note kept, the slice hit added
+    CHECK(events[1].find("muted")->kind == Value::Kind::True && events[2].find("note")->find("note")->text == "90");
+    const Value* added = events[3].find("note");
+    CHECK(events[3].find("time")->text == "1920" && added->find("note")->text == "37" && added->find("length")->text == "120");
+    CHECK(added->find("modifierActiveState15")->kind == Value::Kind::True && added->find("modifierValue15")->number() == 2 / 127.0);
+    CHECK(added->find("velocity")->number() == 64 / 127.0 && events[3].find("type")->text == "3");
+    // A pad given another sample: counted, not written.
+    auto other = std::make_unique<Project>(*after);
+    other->tracks[0].pads[0].sample = 5;
+    MpcSave sample;
+    save_into_mpc_project(d, map, *after, *after_patterns, *other, *after_patterns, sample);
+    CHECK(sample.left_out == 1);
+}
+
 void xpj_document_round_trip() {
     using namespace melodee::xpj;
     const std::string text = "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\n\"data\": {\n\"version\": 31,\n"
@@ -10931,6 +11020,7 @@ void recall_lengths() {
 
 int main() {
     xpj_document_round_trip();
+    mpc_project_save_changes();
     bank_sets();
     elektron_sequencing();
     clock_960();
