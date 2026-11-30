@@ -3698,11 +3698,15 @@ void xpm_writer() {
     }
 }
 
-// Melodee's own card folders the MPC's browsers leave out (model/card_folders.h): Cache and Crashes in Melodee/ only.
+// Melodee's own card folders the MPC's browsers leave out (model/card_folders.h): Cache and Crashes in Melodee/ only,
+// or in the folder an app names (Purist/).
 void card_folders() {
     CHECK(melodee_own_folder("/media/card/Melodee/Cache") && melodee_own_folder("/media/card/Melodee/Crashes"));
     CHECK(!melodee_own_folder("/media/card/Melodee/Plugins") && !melodee_own_folder("/media/card/Samples/Cache")
           && !melodee_own_folder("/media/card/Melodee/Projects/Crashes"));
+    CHECK(melodee_own_folder("/media/card/Purist/Cache", "Purist") && melodee_own_folder("/media/card/Purist/Crashes", "Purist"));
+    CHECK(!melodee_own_folder("/media/card/Melodee/Cache", "Purist") && !melodee_own_folder("/media/card/Purist/Cache")
+          && !melodee_own_folder("/media/card/Purist/Samples", "Purist"));
 }
 
 // The auto sampler's files and the sheet's TIME: a sound the same on both sides (within a 24-bit step) goes into a
