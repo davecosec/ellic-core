@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/xpj_document.h"
+#include "melodee/shell/rapidjson_dtoa.h"
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -56,38 +56,10 @@ void Value::set_string(std::string value) {
     text = std::move(value);
 }
 
-// RapidJSON's Prettify, on the shortest digits of `value` (std::to_chars).
+// RapidJSON's Writer: Grisu2 digits, then Prettify (rapidjson_dtoa.h).
 std::string format_double(double value) {
-    if (value == 0) return std::signbit(value) ? "-0.0" : "0.0";
-    char scientific[64];
-    const auto done = std::to_chars(scientific, scientific + sizeof scientific, value, std::chars_format::scientific);
-    std::string sci(scientific, done.ptr);
-    std::string out;
-    if (sci[0] == '-') { out = "-"; sci.erase(0, 1); }
-    const auto e = sci.find('e');
-    const int exponent = std::atoi(sci.c_str() + e + 1);
-    std::string digits;
-    for (size_t n = 0; n < e; ++n)
-        if (sci[n] != '.') digits += sci[n];
-    const int length = int(digits.size());
-    const int k = exponent - (length - 1); // value = digits * 10^k
-    const int kk = length + k;             // 10^(kk-1) <= value < 10^kk
-    auto exponent_text = [](int K) {
-        std::string s = K < 0 ? "-" : "";
-        return s + std::to_string(K < 0 ? -K : K);
-    };
-    if (0 <= k && kk <= 21) {
-        out += digits + std::string(size_t(k), '0') + ".0";
-    } else if (0 < kk && kk <= 21) {
-        out += digits.substr(0, size_t(kk)) + "." + digits.substr(size_t(kk));
-    } else if (-6 < kk && kk <= 0) {
-        out += "0." + std::string(size_t(-kk), '0') + digits;
-    } else if (length == 1) {
-        out += digits + "e" + exponent_text(kk - 1);
-    } else {
-        out += digits.substr(0, 1) + "." + digits.substr(1) + "e" + exponent_text(kk - 1);
-    }
-    return out;
+    char buffer[25];
+    return std::string(buffer, rapidjson::dtoa(value, buffer));
 }
 
 namespace {

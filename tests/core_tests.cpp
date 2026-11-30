@@ -10037,6 +10037,16 @@ void xpj_document_round_trip() {
     CHECK(format_double(100) == "100.0" && format_double(-2.5) == "-2.5" && format_double(0.001234) == "0.001234");
     CHECK(format_double(1e-7) == "1e-7" && format_double(1.5e-7) == "1.5e-7" && format_double(1.5e30) == "1.5e30");
     CHECK(format_double(0.0000012) == "0.0000012" && format_double(1e21) == "1e21" && format_double(1e20) == "100000000000000000000.0");
+    // Grisu2's digits as the stock app writes them, one off the shortest text in the last digit: 2/127 and 40/127 as
+    // floats, 0.2f; each reads back as the same double.
+    const std::pair<double, const char*> grisu[] = {{0.015748031437397003, "0.015748031437397004"},
+                                                   {0.31496062874794006, "0.31496062874794009"},
+                                                   {0.7401574850082397, "0.7401574850082398"},
+                                                   {0.20000000298023224, "0.20000000298023225"}};
+    for (const auto& [value, text] : grisu)
+        CHECK(format_double(value) == text && std::strtod(text, nullptr) == value);
+    data->find("volume")->set_number(0.31496062874794006);
+    CHECK(write(d).find("\"volume\": 0.31496062874794009,\n") != std::string::npos);
     // Trailing NUL bytes are let be; text after the JSON or a broken file is refused.
     CHECK(parse(text + std::string(3, '\0'), d).empty());
     CHECK(!parse(text + "x", d).empty() && !parse("ACVS\n{\n\"a\" 1}", d).empty() && !parse("no json", d).empty());

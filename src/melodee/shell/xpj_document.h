@@ -49,8 +49,9 @@ struct Document {
 std::string parse(std::string_view text, Document& out);
 // The header lines, each with its newline, then the JSON in the MPC's layout (no newline after the last brace).
 std::string write(const Document& document);
-// A double as the MPC's writer (RapidJSON's) spells it: the shortest text that reads back as the same double, with a
-// ".0" on whole numbers, plain digits from 1e-6 up to below 1e21, else an exponent ("1e-7", "1.5e30").
+// A double as the MPC's writer (RapidJSON's) spells it: Grisu2's digits, which read back as the same double but are
+// not always the shortest ("0.20000000298023225"), with a ".0" on whole numbers, plain digits from 1e-6 up to below
+// 1e21, else an exponent ("1e-7", "1.5e30"). Finite values only, as RapidJSON's Writer takes.
 std::string format_double(double value);
 
 } // namespace melodee::xpj
