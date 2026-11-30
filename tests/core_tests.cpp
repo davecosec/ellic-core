@@ -10022,7 +10022,7 @@ void mpc_project_save_changes() {
     Value* data = d.root.find("data");
     Value* instrument = &data->find("tracks")->items[0].find("program")->find("drum")->find("instruments")->items[0];
     Value* synth = instrument->find("synthSection");
-    CHECK(instrument->find("triggerMode")->text == "2" && synth->find("ampEnvelope")->find("OneShot")->find("value0")->kind == Value::Kind::False);
+    CHECK(instrument->find("triggerMode")->text == "2" && synth->find("ampEnvelope")->find("OneShot")->find("value0")->kind == Value::Kind::True);
     CHECK(instrument->find("whichMuteGroup")->text == "3" && instrument->find("mixable")->find("volume")->number() > 0.99);
     CHECK(synth->find("ampEnvelope")->find("Attack")->find("value0")->text == "0.5");
     CHECK(synth->find("filterData")->find("value0")->find("filterType")->text == "3");
@@ -10071,14 +10071,213 @@ void mpc_project_save_changes() {
     CHECK(events[1].find("muted")->kind == Value::Kind::True && events[2].find("note")->find("note")->text == "90");
     const Value* added = events[3].find("note");
     CHECK(events[3].find("time")->text == "1920" && added->find("note")->text == "37" && added->find("length")->text == "120");
-    CHECK(added->find("modifierActiveState15")->kind == Value::Kind::True && added->find("modifierValue15")->number() == 2 / 127.0);
-    CHECK(added->find("velocity")->number() == 64 / 127.0 && events[3].find("type")->text == "3");
+    CHECK(added->find("modifierActiveState15")->kind == Value::Kind::True && added->find("modifierValue15")->number() == mpc_float(2 / 127.0));
+    CHECK(added->find("velocity")->number() == mpc_float(64 / 127.0) && events[3].find("type")->text == "3");
     // A pad given another sample: counted, not written.
     auto other = std::make_unique<Project>(*after);
     other->tracks[0].pads[0].sample = 5;
     MpcSave sample;
     save_into_mpc_project(d, map, *after, *after_patterns, *other, *after_patterns, sample);
     CHECK(sample.left_out == 1);
+}
+
+// What the stock MPC Sample 1.4.0.8 writes, seen on the MPC (sample-purist reference/session-1/FINDINGS.md, "Writer facts
+// and sequence order"): its eight filter types' numbers, Offset, Pad Link, Note On on a loop pad, 16 Levels Tune notes
+// and their floats, and a sequence made in a project with others: its place in the stock app's order and its shape.
+void mpc_project_save_stock_facts() {
+    using namespace melodee::xpj;
+    auto spelled = [](double value) { Value v; v.kind = Value::Kind::Number; v.text = "7"; v.set_number(value); return v.text; };
+    // Offset: 0, 1, 25, 50, 76 and 100 % as the stock app wrote them, every percent read back.
+    CHECK(mpc_offset_value(0) == 0 && mpc_offset_value(1) == -99 && mpc_offset_value(25) == -2499 && mpc_offset_value(50) == -4999);
+    CHECK(mpc_offset_value(76) == -7599 && mpc_offset_value(100) == -9999 && mpc_offset_value(130) == -9999);
+    for (unsigned percent = 0; percent <= 100; ++percent) CHECK(mpc_offset(mpc_offset_value(percent)) == percent);
+    CHECK(mpc_offset(0) == 0 && mpc_offset(250) == 0 && mpc_offset(-20000) == 100);
+    // Pad Link: A04 linked to 16 wrote 16, B04 (pad 19) linked to 5 wrote 21.
+    CHECK(mpc_link_value(3, 16) == 16 && mpc_link_value(19, 5) == 21 && mpc_link_value(19, 0) == 0 && mpc_link_value(19, 17) == 0);
+    CHECK(mpc_link(16, 3) == 16 && mpc_link(21, 19) == 5 && mpc_link(5, 19) == 0 && mpc_link(0, 0) == 0 && mpc_link(17, 0) == 0);
+    // 16 Levels Tune: the semitones as the stock app spelled them, a float's value; read back.
+    const std::pair<int, const char*> tunes[] {{-5, "0.4791666567325592"}, {-3, "0.48750001192092898"}, {0, "0.5"},
+                                               {9, "0.5375000238418579"}, {12, "0.550000011920929"}, {21, "0.5874999761581421"}};
+    for (const auto& [semitones, text] : tunes) CHECK(spelled(mpc_tune_modifier(semitones)) == text && mpc_tune_semitones(mpc_tune_modifier(semitones)) == semitones);
+    CHECK(spelled(mpc_float(100 / 127.0)) == "0.787401556968689" && spelled(mpc_float(1 / 127.0)) == "0.007874015718698502");
+
+    // A loop pad (A01: triggerMode 3, loopMode 1) and a pad a file from before 1.4 keeps as Note On (OneShot off).
+    auto instrument = [](int trigger, bool one_shot, int loop) {
+        return "{\"simultPlayTargets\": {\"value0\": 0, \"value1\": 0, \"value2\": 0, \"value3\": 0}, \"triggerMode\": " + std::to_string(trigger)
+             + ", \"synthSection\": {\"ampEnvelope\": {\"OneShot\": {\"value0\": " + (one_shot ? "true" : "false") + "}}, "
+               "\"filterData\": {\"value0\": {\"filterType\": 0}}}, \"layersv\": [{\"offset\": 0, \"loopMode\": " + std::to_string(loop)
+             + ", \"layerLoopModeOverridesSliceLoopMode\": true, \"sliceInfo\": {\"Start\": 0, \"End\": 100, \"LoopStart\": 0, \"LoopMode\": 1}}]}";
+    };
+    auto project_text = [&](const std::vector<int>& keys) {
+        std::string text = "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\"data\": {\"masterTempo\": 97.0, \"tracks\": ["
+                           "{\"name\": \"BoomBap Kit\", \"program\": {\"type\": 0, \"drum\": {\"instruments\": [" + instrument(3, true, 1) + ", "
+                         + instrument(0, false, 0) + "]}}}, {\"name\": \"Submix 1\", \"program\": {\"type\": 8}}, "
+                           "{\"name\": \"Outputs 1/2\", \"program\": {\"type\": 9}}], \"sequences\": [";
+        for (size_t n = 0; n < keys.size(); ++n)
+            text += (n ? ", " : "") + std::string("{\"key\": ") + std::to_string(keys[n]) + ", \"value\": {\"name\": \"Seq\", \"bpm\": 81.0, "
+                  "\"trackClipMaps\": [[{\"key\": \"BoomBap Kit\", \"value\": {\"eventList\": {\"events\": []}}}]]}}";
+        return text + "]}}";
+    };
+    auto setup = [](MpcProjectMap& map, Project& before, const std::vector<int>& keys) {
+        before.tempo = 970;
+        before.tracks[0].engine = EngineKind::Sampler;
+        before.tracks[0].pads[0].sample = 0; before.tracks[0].pads[0].loop = true;
+        before.tracks[0].pads[1].sample = 1; before.tracks[0].pads[1].play = PadPlay::Gate;
+        map.tracks[0].json = 0; map.tracks[0].kit = true; map.tracks[0].name = "BoomBap Kit";
+        map.tracks[0].note[0] = 37; map.tracks[0].note[1] = 36;
+        for (unsigned n = 0; n < 2; ++n) { map.tracks[0].pad[n].instrument = int16_t(n); map.tracks[0].pad[n].layer = 0; }
+        map.sequence.fill(-1);
+        for (size_t n = 0; n < keys.size(); ++n) map.sequence[size_t(keys[n])] = int16_t(n);
+    };
+    auto keys_of = [](const Document& d) {
+        std::vector<int> keys;
+        for (const auto& s : d.root.find("data")->find("sequences")->items) keys.push_back(int(s.find("key")->integer()));
+        return keys;
+    };
+    {
+        Document d;
+        CHECK(parse(project_text({0}), d).empty());
+        MpcProjectMap map;
+        auto before = std::make_unique<Project>();
+        auto patterns = std::make_unique<PatternBank>();
+        setup(map, *before, {0});
+        patterns->at[0][0].length = 3840;
+        auto after = std::make_unique<Project>(*before);
+        auto after_patterns = std::make_unique<PatternBank>(*patterns);
+        PadSound& a01 = after->tracks[0].pads[0];
+        a01.play = PadPlay::Gate; a01.offset = 50; a01.link = 16; a01.filter = PadFilter::Lpf2;
+        after->tracks[0].pads[1].play = PadPlay::OneShot; after->tracks[0].pads[1].filter = PadFilter::Hpf2;
+        Event tuned;
+        tuned.tick = 96; tuned.length = 24; tuned.key = uint8_t(sampler_first_note); tuned.velocity = 100; tuned.pitch = 9;
+        Event sliced = tuned;
+        sliced.tick = 192; sliced.pitch = -5; sliced.slice = 2;
+        after_patterns->at[0][0].events = {tuned, sliced};
+        MpcSave report;
+        save_into_mpc_project(d, map, *before, *patterns, *after, *after_patterns, report);
+        CHECK(report.left_out == 0 && report.pads == 2 && report.patterns == 1);
+        const auto& pads = d.root.find("data")->find("tracks")->items[0].find("program")->find("drum")->find("instruments")->items;
+        // A loop pad given Note On: triggerMode 2, its loopMode on, OneShot left on; Offset and Pad Link where stock writes them.
+        CHECK(pads[0].find("triggerMode")->text == "2" && pads[0].find("layersv")->items[0].find("loopMode")->text == "1");
+        CHECK(pads[0].find("synthSection")->find("ampEnvelope")->find("OneShot")->find("value0")->kind == Value::Kind::True);
+        CHECK(pads[0].find("layersv")->items[0].find("offset")->text == "-4999");
+        CHECK(pads[0].find("simultPlayTargets")->find("value0")->text == "16" && pads[0].find("simultPlayTargets")->find("value1")->text == "0");
+        CHECK(pads[0].find("synthSection")->find("filterData")->find("value0")->find("filterType")->text == "2");
+        // The older file's Note On pad made a one shot: triggerMode 0 and OneShot back on, so it does not read as Note On.
+        CHECK(pads[1].find("triggerMode")->text == "0" && pads[1].find("synthSection")->find("ampEnvelope")->find("OneShot")->find("value0")->kind == Value::Kind::True);
+        CHECK(pads[1].find("synthSection")->find("filterData")->find("value0")->find("filterType")->text == "7");
+        // 16 Levels Tune notes: Tuning (coarse) on, the semitones and the velocity as the stock app's floats.
+        const auto& events = d.root.find("data")->find("sequences")->items[0].find("value")->find("trackClipMaps")->items[0].items[0]
+                                 .find("value")->find("eventList")->find("events")->items;
+        CHECK(events.size() == 2);
+        const Value* n0 = events[0].find("note");
+        CHECK(n0->find("modifierActiveState0")->kind == Value::Kind::True && n0->find("modifierValue0")->text == "0.5375000238418579");
+        CHECK(n0->find("velocity")->text == "0.787401556968689" && n0->find("modifierActiveState15")->kind == Value::Kind::False);
+        const Value* n1 = events[1].find("note");
+        CHECK(n1->find("modifierValue0")->text == "0.4791666567325592" && n1->find("modifierValue15")->text == "0.007874015718698502");
+        // Note On off again on the loop pad: back to 3, as the stock app writes it.
+        auto again = std::make_unique<Project>(*after);
+        again->tracks[0].pads[0].play = PadPlay::OneShot;
+        MpcSave off;
+        save_into_mpc_project(d, map, *after, *after_patterns, *again, *after_patterns, off);
+        CHECK(pads[0].find("triggerMode")->text == "3" && pads[0].find("layersv")->items[0].find("loopMode")->text == "1");
+        // The eight types, each as the stock app numbers it and read back as itself.
+        const std::pair<PadFilter, const char*> types[] {{PadFilter::Off, "0"}, {PadFilter::Classic, "29"}, {PadFilter::Lpf2, "2"},
+            {PadFilter::Lpf4, "3"}, {PadFilter::Hpf2, "7"}, {PadFilter::Hpf4, "8"}, {PadFilter::Bpf2, "11"}, {PadFilter::Bpf4, "12"}};
+        auto was = std::make_unique<Project>(*again);
+        for (const auto& [type, code] : types) {
+            auto now = std::make_unique<Project>(*was);
+            now->tracks[0].pads[0].filter = type;
+            MpcSave typed;
+            save_into_mpc_project(d, map, *was, *after_patterns, *now, *after_patterns, typed);
+            const Value* written = pads[0].find("synthSection")->find("filterData")->find("value0")->find("filterType");
+            CHECK(type == PadFilter::Off ? written->text == "0" || was->tracks[0].pads[0].filter == PadFilter::Off : written->text == code);
+            CHECK(mpc_filter(int(written->integer())) == type);
+            was = std::move(now);
+        }
+    }
+    // A sequence made in a project with others: the stock app lists every key in its map's order, wherever the new one
+    // falls; the three projects of the MPC run, their orders as the stock app wrote them.
+    struct Case { std::vector<int> keys; int added; std::vector<int> written; };
+    std::vector<int> b_keys, c_keys;
+    for (int k = 0; k < 30; ++k) if (k != 10) b_keys.push_back(k);
+    for (int k = 0; k < 64; ++k) if (k != 2 && k != 40 && k != 50 && k != 60 && k != 62) c_keys.push_back(k);
+    const Case cases[] {
+        {{10, 9, 8, 7, 6, 5, 17, 4, 16, 3, 2, 1, 0}, 11, {17, 0, 1, 2, 3, 16, 4, 5, 6, 7, 8, 9, 10, 11}},
+        {{17, 0, 1, 2, 3, 16, 4, 5, 6, 7, 8, 9, 10, 11}, 18, {18, 17, 0, 1, 2, 3, 16, 4, 5, 6, 7, 8, 9, 10, 11}},
+        {b_keys, 10, {29, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28}},
+        {c_keys, 2, {63, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 0, 59, 1, 2, 61, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                     29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 41, 42, 43, 44, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56, 57, 58}},
+    };
+    for (const auto& c : cases) {
+        Document d;
+        CHECK(parse(project_text(c.keys), d).empty());
+        MpcProjectMap map;
+        auto before = std::make_unique<Project>();
+        auto patterns = std::make_unique<PatternBank>();
+        setup(map, *before, c.keys);
+        auto after_patterns = std::make_unique<PatternBank>(*patterns);
+        Pattern& made = after_patterns->at[0][size_t(c.added)];
+        made.length = 7680;
+        Event hit;
+        hit.key = uint8_t(sampler_first_note); hit.length = 24;
+        made.add(hit);
+        MpcSave report;
+        save_into_mpc_project(d, map, *before, *patterns, *before, *after_patterns, report, {}, {}, 111.0);
+        CHECK(report.sequences == 1 && report.left_out == 0 && keys_of(d) == c.written);
+        for (size_t n = 0; n < c.written.size(); ++n) CHECK(map.sequence[size_t(c.written[n])] == int16_t(n)); // the map follows
+        // Its shape: "Sequence NN" at the settings' default tempo, a clip a track in track-name order, the drum track's
+        // named "Drum 001", each with midiBankAndProgramNumber twice.
+        const auto& sequences = d.root.find("data")->find("sequences")->items;
+        const Value* v = sequences[size_t(map.sequence[size_t(c.added)])].find("value");
+        const std::string name = std::string(c.added < 9 ? "Sequence 0" : "Sequence ") + std::to_string(c.added + 1);
+        CHECK(v->find("name")->text == name && v->find("bpm")->text == "111.0" && v->find("lengthBars")->text == "2");
+        const auto& clips = v->find("trackClipMaps")->items[0].items;
+        CHECK(clips.size() == 3 && clips[0].find("key")->text == "BoomBap Kit" && clips[1].find("key")->text == "Outputs 1/2"
+              && clips[2].find("key")->text == "Submix 1");
+        CHECK(clips[0].find("value")->find("name")->text == "Drum 001" && clips[2].find("value")->find("name")->text == "Submix 1");
+        for (const auto& clip : clips)
+            CHECK(std::count_if(clip.find("value")->members.begin(), clip.find("value")->members.end(),
+                                [](const auto& m) { return m.first == "midiBankAndProgramNumber"; }) == 2);
+        CHECK(clips[0].find("value")->find("eventList")->find("events")->items.size() == 1);
+    }
+    {
+        // A sequence with a tempo of its own keeps it; nothing written leaves a file's own order as it is (not a byte);
+        // anything written lists the sequences in the stock app's order.
+        Document d;
+        CHECK(parse(project_text({0, 1, 2}), d).empty());
+        const std::string untouched = write(d);
+        MpcProjectMap map;
+        auto before = std::make_unique<Project>();
+        auto patterns = std::make_unique<PatternBank>();
+        setup(map, *before, {0, 1, 2});
+        MpcSave none;
+        save_into_mpc_project(d, map, *before, *patterns, *before, *patterns, none, {}, {}, 111.0);
+        CHECK(write(d) == untouched && none.sequences == 0);
+        auto after = std::make_unique<Project>(*before);
+        after->pattern_tempo[5] = 925;
+        auto after_patterns = std::make_unique<PatternBank>(*patterns);
+        after_patterns->at[0][5].length = 3840;
+        Event hit;
+        hit.key = uint8_t(sampler_first_note); hit.length = 24;
+        after_patterns->at[0][5].add(hit);
+        MpcSave report;
+        save_into_mpc_project(d, map, *before, *patterns, *after, *after_patterns, report, {}, {}, 111.0);
+        CHECK((keys_of(d) == std::vector<int> {5, 2, 1, 0}) && map.sequence[5] == 0 && map.sequence[0] == 3);
+        CHECK(d.root.find("data")->find("sequences")->items[0].find("value")->find("bpm")->text == "92.5");
+    }
+    {
+        // A load, of any version: every sequence named by its place (the stock app's own "Sequence 05" and a user's name
+        // too) and listed in its order; once so, nothing to do.
+        Document d;
+        CHECK(parse("ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\"data\": {\"sequences\": [{\"key\": 0, \"value\": "
+                    "{\"name\": \"Verse\"}}, {\"key\": 4, \"value\": {\"name\": \"Sequence 05\"}}, {\"key\": 17, \"value\": "
+                    "{\"name\": \"Seq B02\"}}]}}", d).empty());
+        Value& data = *d.root.find("data");
+        CHECK(stock_load(data) && (keys_of(d) == std::vector<int> {17, 4, 0}));
+        const auto& sequences = data.find("sequences")->items;
+        CHECK(sequences[1].find("value")->find("name")->text == "Seq A05" && sequences[0].find("value")->find("name")->text == "Seq B02");
+        CHECK(sequences[2].find("value")->find("name")->text == "Seq A01" && !stock_load(data));
+    }
 }
 
 // An older MPC Sample project brought up to the stock app's layout (shell/xpj_upgrade.h): members in the schema's
@@ -11354,6 +11553,7 @@ int main() {
     xpj_stock_writes();
     mpc_project_save_changes();
     mpc_project_save_new_parts();
+    mpc_project_save_stock_facts();
     mpc_project_save_sample_names();
     empty_pads_round_trip();
     bank_sets();

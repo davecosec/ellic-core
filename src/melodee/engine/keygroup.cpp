@@ -247,6 +247,32 @@ uint8_t mpc_slice_hit(bool active, double value, bool relative) {
     return uint8_t(std::min<long>(std::lround(std::min(value, 1.0) * 127), long(max_slices)) + 1);
 }
 
+// -trunc(percent x 99.99), in whole numbers: percent x 100 - 1 from 1 to 100 %.
+int mpc_offset_value(unsigned percent) {
+    const int p = int(std::min(percent, 100u));
+    return p ? -(p * 100 - 1) : 0;
+}
+uint8_t mpc_offset(double value) {
+    if (!(value < 0)) return 0;
+    return uint8_t(std::clamp(std::lround(-value / 99.99), 0l, 100l));
+}
+
+int mpc_link_value(unsigned pad, unsigned link) {
+    return link >= 1 && link <= 16 ? int(pad / 16 * 16 + link) : 0;
+}
+uint8_t mpc_link(double value, unsigned pad) {
+    const long v = std::lround(value) - long(pad / 16 * 16);
+    return v >= 1 && v <= 16 ? uint8_t(v) : 0;
+}
+
+double mpc_tune_modifier(int semitones) { return mpc_float(0.5 + semitones / 240.0); }
+int8_t mpc_tune_semitones(double value) {
+    if (!(value >= 0)) return 0;
+    return int8_t(std::clamp(std::lround((std::min(value, 1.0) - 0.5) * 240), -120l, 120l));
+}
+
+double mpc_float(double value) { return double(float(value)); }
+
 // The MPC's filter table, thirty types, as the pad's: a one-pole as the pad's two-pole kind.
 PadFilter mpc_filter(int type) {
     switch (type) {

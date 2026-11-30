@@ -48,6 +48,16 @@ bool upgrade(Document& document, const UpgradeSchema& schema);
 // (in a Mac's order) so, and every project it wrote keeps that order. Distinct keys; as given when the table is too
 // small for them.
 std::vector<int64_t> stock_map_order(std::vector<int64_t> keys);
+// `data.sequences` put in that order, as the stock app writes them at every write: it lists its map of every key, not
+// the file's order or the order sequences were made in (1.4.0.8, a sequence made in projects of 13, 29 and 59 keys; the
+// map kept from the load with the new key inserted would differ). False (untouched) when already so, or when the keys
+// are not distinct whole numbers.
+bool order_sequences(Value& data);
+// What the stock app does to every project it loads, of any version (1.4.0.8 on its own 1.4.0.8 files too): each
+// sequence named by its place, "Seq A01" to "Seq A16", then B (a user's name too), and the sequences listed in its
+// order (order_sequences). One it makes after the load is "Sequence NN" until the project is loaded again. True when
+// anything changed.
+bool stock_load(Value& data);
 
 // What the stock app writes into every project it writes from its MIDI settings and platform (stock 1.4.0.8; sample-
 // purist reference/session-1/FINDINGS.md, "Start and New Project"): a track whose MIDI ports name a device takes the

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/mpc_project_save.h"
+#include "melodee/shell/xpj_upgrade.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -50,7 +51,8 @@ constexpr const char* clip_template =
     "{\"midiBankEnable\": false, \"midiBankMsb\": 0, \"midiBankLsb\": 0, \"midiProgramNumberEnable\": false, \"midiProgramNumber\": 0}, "
     "\"perClipParameterValues\": {\"perClipParameterValues\": [{\"key\": {\"parameter\": 256, \"instrumentIndex\": 256}, \"value\": 0.0}, "
     "{\"key\": {\"parameter\": 256, \"instrumentIndex\": 257}, \"value\": 0.0}]}, \"timeSignatureList\": {\"timeSignatures\": "
-    "[{\"beatsPerBar\": 4, \"beatLength\": 960, \"barStart\": 0}]}}}";
+    "[{\"beatsPerBar\": 4, \"beatLength\": 960, \"barStart\": 0}]}, \"midiBankAndProgramNumber\": {\"midiBankEnable\": false, "
+    "\"midiBankMsb\": 0, \"midiBankLsb\": 0, \"midiProgramNumberEnable\": false, \"midiProgramNumber\": 0}}}"; // that block twice, as every stock clip has it
 // A sample in the project's list, as the MPC writes one.
 constexpr const char* sample_template =
     "{\"version\": 1, \"name\": \"\", \"path\": \"\", \"loadImpl\": 1, \"metadata\": {\"tempo\": 120.0, \"rootNote\": 60, "
@@ -69,13 +71,14 @@ double volume_of(unsigned level) {
     return std::pow(10.0, (db - double(level_top_db)) / 40);
 }
 
-// The pad's filter as the MPC's filter table: the first type of each kind mpc_filter() reads.
+// The pad's filter as the stock MPC Sample 1.4.0.8 writes its eight types (Filter page K3: Off 0, Classic 29, LPF2 2,
+// LPF4 3, HPF2 7, HPF4 8, BPF2 11, BPF4 12), each of a kind mpc_filter() reads.
 int filter_code(PadFilter f) {
     switch (f) {
     case PadFilter::Classic: return 29;
-    case PadFilter::Lpf2: return 1;
+    case PadFilter::Lpf2: return 2;
     case PadFilter::Lpf4: return 3;
-    case PadFilter::Hpf2: return 6;
+    case PadFilter::Hpf2: return 7;
     case PadFilter::Hpf4: return 8;
     case PadFilter::Bpf2: return 11;
     case PadFilter::Bpf4: return 12;
@@ -131,9 +134,12 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
     if (a.pan != b.pan) put(at(&instrument, {"mixable", "pan"}), 0.5 + a.pan / 100.0);
     if (a.play != b.play || a.loop != b.loop) {
         const bool gate = a.play == PadPlay::Gate;
-        // 1.4's own: triggerMode 2 is Note On, 3 a loop, 0 a one shot; the envelope's OneShot as the MPC before 1.4 kept it.
+        // Note On and Loop are two toggles in 1.4.0.8: triggerMode 2 while Note On is on, else 3 with Loop, else 0, and
+        // the layer's loopMode with Loop (a loop pad given Note On: 2 with loopMode 1). The envelope's OneShot stays on
+        // in 1.4; a file from before 1.4 kept Note On as OneShot off, put back on here once Note On is off, so the pad
+        // does not read as Note On again.
         put(instrument.find("triggerMode"), gate ? 2 : a.loop ? 3 : 0);
-        put_flag(at(amp, {"OneShot", "value0"}), !gate);
+        if (Value* one_shot = at(amp, {"OneShot", "value0"}); !gate && one_shot && !one_shot->boolean(true)) one_shot->set_bool(true);
         if (layer && !m.layered) {
             const Value* overrides = layer->find("layerLoopModeOverridesSliceLoopMode");
             put(overrides && !overrides->boolean(true) ? at(slice, {"LoopMode"}) : layer->find("loopMode"), a.loop ? 1 : 0);
@@ -162,9 +168,20 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
         if (a.warp >= warp_min) put(instrument.find("stretchPercentage"), a.warp);
     }
     if (a.own_tempo != b.own_tempo && a.own_tempo) put(instrument.find("tempo"), a.own_tempo / 10.0);
+    // Offset: the layer's, -trunc(percent x 99.99); Pad Link: the pad's bank x 16 + the pad of that bank, 0 none.
+    if (a.offset != b.offset) {
+        Value* offset = layer && !m.layered ? layer->find("offset") : nullptr;
+        if (offset) put(offset, mpc_offset_value(a.offset));
+        else left_out = true;
+    }
+    if (a.link != b.link) {
+        Value* link = at(&instrument, {"simultPlayTargets", "value0"});
+        if (link && m.instrument >= 0) put(link, mpc_link_value(unsigned(m.instrument), a.link));
+        else left_out = true;
+    }
     // What else a pad holds and the file does not take from here.
-    return left_out || a.sample != b.sample || a.link != b.link || a.offset != b.offset || a.gain != b.gain || a.beats != b.beats
-        || a.low_velocity != b.low_velocity || a.high_velocity != b.high_velocity;
+    return left_out || a.sample != b.sample || a.gain != b.gain || a.beats != b.beats || a.low_velocity != b.low_velocity
+        || a.high_velocity != b.high_velocity;
 }
 
 bool same_pad(const PadSound& a, const PadSound& b) {
@@ -222,17 +239,21 @@ bool save_notes(Value& clip, const MpcProjectMap::Track& m, const Pattern& befor
         const int pad = int(e.key) - int(sampler_first_note);
         const int key = pad >= 0 && pad < int(MpcProjectMap::pads) ? m.note[size_t(pad)] : -1;
         if (key < 0) { all = false; continue; }
-        if (e.pitch || e.ratchet > 1 || e.condition != trig_always || e.cutoff || e.sample || e.flags) all = false; // kept as a plain note
+        if (e.ratchet > 1 || e.condition != trig_always || e.cutoff || e.sample || e.flags) all = false; // kept as a plain note
         Value v = shape.root;
         put(v.find("time"), double(e.tick) * mpc_ticks);
         Value* note = v.find("note");
         put(note->find("note"), key);
-        note->find("velocity")->set_number(e.velocity / 127.0);
+        note->find("velocity")->set_number(mpc_float(e.velocity / 127.0)); // a float, as the stock app writes it
         put(note->find("length"), double(e.length) * mpc_ticks);
         put(note->find("probability"), e.chance);
         if (e.slice && e.slice != slice_random && !slices_relative) {
-            note->find("modifierValue15")->set_number((e.slice - 1) / 127.0);
+            note->find("modifierValue15")->set_number(mpc_float((e.slice - 1) / 127.0));
             note->find("modifierActiveState15")->set_bool(true);
+        }
+        if (e.pitch) { // 16 Levels Tune's: Tuning (coarse), 0.5 + semitones / 240
+            note->find("modifierValue0")->set_number(mpc_tune_modifier(e.pitch));
+            note->find("modifierActiveState0")->set_bool(true);
         }
         kept.push_back(std::move(v));
     }
@@ -344,12 +365,15 @@ bool put_sample(Value& data, Value* program, Value* instruments, unsigned n, Mpc
     return true;
 }
 
-// Pattern `p` as a sequence of the MPC's shape, a clip for each of the file's tracks, put in the file's order (by key,
-// highest first). Its place in data.sequences, -1 when the file has no list for it.
-int add_sequence(Value& data, unsigned p, uint32_t length, const Project& after) {
+// Pattern `p` as a sequence the way the stock app makes one (1.4.0.8, a sequence's length set on SEQ): key p, "Sequence
+// NN", at `bpm`, a clip for each of the file's tracks in track-name order, a Drum track's clip named "Drum 001" whatever
+// the track is called (the stock app's name for its drum track; a second one's would be "Drum 002", not seen), put at
+// the end of data.sequences (save_into_mpc_project lists them in the stock app's order after). False when the file has
+// no list for it.
+bool add_sequence(Value& data, unsigned p, uint32_t length, const Project& after, double bpm) {
     Value* sequences = data.find("sequences");
     Value* tracks = data.find("tracks");
-    if (!sequences || !sequences->is_array() || !tracks) return -1;
+    if (!sequences || !sequences->is_array() || !tracks) return false;
     Value s = parsed(sequence_template);
     Value* v = s.find("value");
     const double pulses = double(length) * mpc_ticks;
@@ -359,7 +383,7 @@ int add_sequence(Value& data, unsigned p, uint32_t length, const Project& after)
     char name[24];
     std::snprintf(name, sizeof(name), "Sequence %02u", p + 1);
     v->find("name")->set_string(name);
-    v->find("bpm")->set_number((after.pattern_tempo[p] ? after.pattern_tempo[p] : after.tempo) / 10.0);
+    v->find("bpm")->set_number(bpm);
     put(v->find("lengthBars"), std::max(1.0, std::round(pulses / bar)));
     put(v->find("loopEndBar"), std::max(1.0, std::round(pulses / bar)));
     put(v->find("lengthPulses"), pulses);
@@ -370,32 +394,32 @@ int add_sequence(Value& data, unsigned p, uint32_t length, const Project& after)
         put(list->items[0].find("beatLength"), 3840.0 / ts.unit);
     };
     signature(at(v, {"timeSignatureTrack", "timeSignatures"}));
-    Value& clips = v->find("trackClipMaps")->items[0];
+    std::vector<Value> made;
+    unsigned drums = 0;
     for (const auto& track : tracks->items) {
         const Value* track_name = track.find("name");
         if (!track_name || !track_name->is_string()) continue;
         Value clip = parsed(clip_template);
         clip.find("key")->set_string(track_name->text);
         Value* c = clip.find("value");
-        c->find("name")->set_string(track_name->text);
+        const Value* type = at(const_cast<Value*>(&track), {"program", "type"});
+        const bool drum = type && type->integer() == 0;
+        if (drum) std::snprintf(name, sizeof(name), "Drum %03u", ++drums);
+        c->find("name")->set_string(drum ? std::string(name) : track_name->text);
         put(c->find("endPulses"), pulses);
         put(c->find("loopEndPulses"), pulses);
-        const Value* type = at(const_cast<Value*>(&track), {"program", "type"});
-        if (type && type->integer() == 0) { // a Drum track's clip: a sixteenth and half swing, as the MPC makes it
+        if (drum) { // a Drum track's clip: a sixteenth and half swing, as the MPC makes it
             put(at(c, {"eventList", "quantisation", "pulses"}), 240);
             at(c, {"eventList", "quantisation", "swing"})->set_number(0.5);
         }
         signature(at(c, {"timeSignatureList", "timeSignatures"}));
-        clips.items.push_back(std::move(clip));
+        made.push_back(std::move(clip));
     }
-    size_t place = 0;
-    while (place < sequences->items.size()) {
-        const Value* key = sequences->items[place].find("key");
-        if (key && key->integer() < int64_t(p)) break;
-        ++place;
-    }
-    sequences->items.insert(sequences->items.begin() + std::ptrdiff_t(place), std::move(s));
-    return int(place);
+    std::stable_sort(made.begin(), made.end(), [](const Value& a, const Value& b) { return a.find("key")->text < b.find("key")->text; });
+    Value& clips = v->find("trackClipMaps")->items[0];
+    for (auto& clip : made) clips.items.push_back(std::move(clip));
+    sequences->items.push_back(std::move(s));
+    return true;
 }
 
 // Each pattern's place in data.sequences again, by key (a sequence put in moves the ones after it).
@@ -414,7 +438,7 @@ void map_sequences(Value& data, MpcProjectMap& map) {
 void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Project& before, const PatternBank& before_patterns,
                            const Project& after, const PatternBank& after_patterns, MpcSave& report,
                            const std::function<uint32_t(const std::string&)>& frames,
-                           const std::function<std::string(const std::string&)>& sample_name) {
+                           const std::function<std::string(const std::string&)>& sample_name, double new_sequence_bpm) {
     Value* data = document.root.find("data");
     Value* tracks = data ? data->find("tracks") : nullptr;
     Value* sequences = data ? data->find("sequences") : nullptr;
@@ -466,7 +490,8 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
             if (pa.length == pb.length && pa.events == pb.events) continue;
             int s = map.sequence[p];
             if (s < 0 && !pa.events.empty()) { // a pattern the file has no sequence for yet: one in the MPC's shape
-                if (add_sequence(*data, p, pa.length, after) < 0) { ++report.left_out; continue; }
+                const double bpm = after.pattern_tempo[p] ? after.pattern_tempo[p] / 10.0 : new_sequence_bpm > 0 ? new_sequence_bpm : after.tempo / 10.0;
+                if (!add_sequence(*data, p, pa.length, after, bpm)) { ++report.left_out; continue; }
                 map_sequences(*data, map);
                 s = map.sequence[p];
                 ++report.sequences;
@@ -508,6 +533,11 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
         put(sequence->find("bpm"), after.pattern_tempo[p] / 10.0);
         ++report.tempos;
     }
+
+    // The sequences in the order the stock app writes them: it lists its map of every key at each write (1.4.0.8, seen
+    // with a sequence made in projects of 13, 29 and 59), wherever a new one was made. Only when something was written.
+    if (report.pads || report.tracks || report.patterns || report.tempos || report.sequences || !report.copy.empty())
+        if (xpj::order_sequences(*data)) map_sequences(*data, map);
 }
 
 std::string mpc_sample_name(const std::string& stem, const std::function<bool(const std::string&)>& taken) {

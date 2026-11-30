@@ -55,35 +55,8 @@ void stock_changes(Value& data, int64_t from) {
                     break;
                 }
         }
-    // Sequences are named by their place: "Seq A01" to "Seq A16", then B.
-    if (Value* sequences = data.find("sequences"); sequences && sequences->is_array())
-        for (auto& sequence : sequences->items) {
-            const Value* key = sequence.find("key");
-            Value* name = find_path(sequence, {"value", "name"});
-            if (!key || !name || !name->is_string()) continue;
-            const int64_t k = key->integer();
-            if (k < 0 || k >= 16 * 26) continue;
-            char text[16];
-            std::snprintf(text, sizeof text, "Seq %c%02d", char('A' + k / 16), int(k % 16 + 1));
-            name->text = text;
-        }
-    // Sequences in the order the stock app's map gives them (a file written on a Mac lists them in another).
-    if (Value* sequences = data.find("sequences"); sequences && sequences->is_array()) {
-        std::vector<int64_t> keys;
-        for (const auto& sequence : sequences->items)
-            if (const Value* key = sequence.find("key"); key && key->is_number() && key->text.find_first_of(".eE") == std::string::npos)
-                keys.push_back(key->integer());
-        std::vector<int64_t> sorted = keys;
-        std::sort(sorted.begin(), sorted.end());
-        if (keys.size() == sequences->items.size() && std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end()) {
-            const auto order = stock_map_order(std::move(sorted));
-            std::vector<Value> items;
-            items.reserve(order.size());
-            for (const int64_t key : order)
-                items.push_back(std::move(sequences->items[size_t(std::find(keys.begin(), keys.end(), key) - keys.begin())]));
-            sequences->items = std::move(items);
-        }
-    }
+    // Named by their place and listed in the stock app's order, as it loads any project.
+    stock_load(data);
     if (tracks && tracks->is_array())
         for (auto& track : tracks->items) {
             Value* instruments = find_path(track, {"program", "drum", "instruments"});
@@ -309,6 +282,42 @@ std::vector<int64_t> stock_map_order(std::vector<int64_t> keys) {
     order.reserve(keys.size());
     for (size_t at = next[head]; at != none; at = next[at]) order.push_back(keys[at]);
     return order;
+}
+
+bool stock_load(Value& data) {
+    bool changed = false;
+    if (Value* sequences = data.find("sequences"); sequences && sequences->is_array())
+        for (auto& sequence : sequences->items) {
+            const Value* key = sequence.find("key");
+            Value* name = find_path(sequence, {"value", "name"});
+            if (!key || !name || !name->is_string()) continue;
+            const int64_t k = key->integer();
+            if (k < 0 || k >= 16 * 26) continue;
+            char text[16];
+            std::snprintf(text, sizeof text, "Seq %c%02d", char('A' + k / 16), int(k % 16 + 1));
+            if (name->text != text) { name->text = text; changed = true; }
+        }
+    return order_sequences(data) || changed;
+}
+
+bool order_sequences(Value& data) {
+    Value* sequences = data.find("sequences");
+    if (!sequences || !sequences->is_array()) return false;
+    std::vector<int64_t> keys;
+    for (const auto& sequence : sequences->items)
+        if (const Value* key = sequence.find("key"); key && key->is_number() && key->text.find_first_of(".eE") == std::string::npos)
+            keys.push_back(key->integer());
+    std::vector<int64_t> sorted = keys;
+    std::sort(sorted.begin(), sorted.end());
+    if (keys.size() != sequences->items.size() || std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end()) return false;
+    const auto order = stock_map_order(std::move(sorted));
+    if (order == keys) return false;
+    std::vector<Value> items;
+    items.reserve(order.size());
+    for (const int64_t key : order)
+        items.push_back(std::move(sequences->items[size_t(std::find(keys.begin(), keys.end(), key) - keys.begin())]));
+    sequences->items = std::move(items);
+    return true;
 }
 
 bool apply_stock_midi(Value& data, const StockMidi& midi) {

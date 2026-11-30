@@ -401,6 +401,7 @@ unsigned read_notes(const juce::var& clip, const std::array<int, 128>& pad_of_no
         e.velocity = uint8_t(std::clamp(std::lround(number(note, "velocity", 1) * 127), 1l, 127l));
         e.chance = uint8_t(std::clamp(integer(note, "probability", 100), 0, 100));
         e.slice = mpc_slice_hit(flag(note, "modifierActiveState15"), number(note, "modifierValue15"), slices_relative);
+        if (flag(note, "modifierActiveState0")) e.pitch = mpc_tune_semitones(number(note, "modifierValue0", 0.5)); // 16 Levels Tune
         added += pattern.add(e);
     }
     return added;
@@ -707,6 +708,9 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             if (slot < 0) { ++report.over_limit; continue; }
             report.missing += missing;
             read_pad(instrument, layer, unsigned(slot), layered ? 1.0 : samples.to_model(unsigned(slot)), track.pads[size_t(n)], layered);
+            // Play page's Pad Link (another pad of its bank) and Offset (the layer's), as the stock MPC Sample 1.4 writes them.
+            track.pads[size_t(n)].link = mpc_link(number(instrument["simultPlayTargets"], "value0"), unsigned(n));
+            if (!layered) track.pads[size_t(n)].offset = mpc_offset(number(layer, "offset"));
             track.pads[size_t(n)].colour = track.pads[size_t(n)].kit_colour = colours[size_t(n)];
             if (mapped) {
                 auto& pad = mapped->pad[size_t(n)];

@@ -16,8 +16,10 @@
 // layer, its slice, both samples lists, the project's and the track program's, as the stock app keeps them; a sample
 // no layer uses any more leaves both; the file itself is for the caller to copy into the project's data folder); a kit
 // track's level, pan, mute and solo; the tempo (the project's or each sequence's); a kit track's notes and its
-// sequences' lengths, a sequence made in the MPC's own shape the first time a pattern has notes. `map` follows what was
-// written. A change the file has no place for here (a new track, a step lock) is counted, not written.
+// sequences' lengths, a sequence made in the stock app's own shape the first time a pattern has notes; a pad's Offset and
+// Pad Link and a note's 16 Levels Tune pitch as the stock app 1.4.0.8 writes them. Whenever something is written the
+// sequences are listed in the stock app's order (xpj_upgrade.h order_sequences). `map` follows what was written. A
+// change the file has no place for here (a new track, a step lock) is counted, not written.
 // Plain data: no JUCE, for the shell and the host tests.
 namespace melodee {
 
@@ -33,10 +35,12 @@ struct MpcSave {
 // `frames`: a WAV file's length in frames (for a pad's slice that runs to the end); none: 0.
 // `sample_name`: the name a WAV file put on a pad takes in the project, without ".wav" (mpc_sample_name() gives the
 // stock app's); none or "": the file's own name less its extension.
+// `new_sequence_bpm`: the tempo of a sequence made here whose pattern has no tempo of its own; the stock app gives a new
+// sequence its settings' default tempo (ProjectDefaults.defaultTempo). 0: the project's tempo.
 void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Project& before, const PatternBank& before_patterns,
                            const Project& after, const PatternBank& after_patterns, MpcSave& report,
                            const std::function<uint32_t(const std::string&)>& frames = {},
-                           const std::function<std::string(const std::string&)>& sample_name = {});
+                           const std::function<std::string(const std::string&)>& sample_name = {}, double new_sequence_bpm = 0);
 
 // The name the stock app (1.4.0.8) gives a sample loaded onto a pad: `stem` (the file's name less its extension), or,
 // when `taken` says a sample file of that name is there already, `stem` with three digits added, the first number free
