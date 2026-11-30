@@ -10278,6 +10278,47 @@ void mpc_project_save_stock_facts() {
         CHECK(sequences[1].find("value")->find("name")->text == "Seq A05" && sequences[0].find("value")->find("name")->text == "Seq B02");
         CHECK(sequences[2].find("value")->find("name")->text == "Seq A01" && !stock_load(data));
     }
+    {
+        // A pad's and the kit's fractions as the stock app's floats: session 3's A06 (Filter cutoff 48 %) came back from
+        // the stock app as 0.47999998927116396 where Purist had written 0.48.
+        Document d;
+        const std::string pad = "{\"mixable\": {\"volume\": 0.7079457640647888, \"pan\": 0.5}, \"tempo\": 120.0, \"synthSection\": "
+            "{\"velocitySensitivity\": 1.0, \"ampEnvelope\": {\"Attack\": {\"value0\": 0.0}, \"Decay\": {\"value0\": 0.0}, \"Sustain\": "
+            "{\"value0\": 1.0}, \"Release\": {\"value0\": 0.0}}, \"filterEnvelope\": {\"Attack\": {\"value0\": 0.0}, \"Decay\": {\"value0\": "
+            "0.0}, \"Sustain\": {\"value0\": 1.0}, \"Release\": {\"value0\": 0.0}}, \"filterData\": {\"value0\": {\"filterType\": 29, "
+            "\"filterCutoff\": 1.0, \"filterResonance\": 0.0, \"filterEnvelopeAmount\": 0.0}}}, \"layersv\": [{\"sliceInfo\": {\"Start\": 0, "
+            "\"End\": 100, \"LoopStart\": 0}}]}";
+        CHECK(parse("ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\"data\": {\"tracks\": [{\"name\": \"BoomBap Kit\", "
+                    "\"program\": {\"type\": 0, \"mixable\": {\"volume\": 0.7079457640647888, \"pan\": 0.5}, \"drum\": {\"instruments\": ["
+                    + pad + ", " + pad + "]}}}], \"sequences\": []}}", d).empty());
+        MpcProjectMap map;
+        auto before = std::make_unique<Project>();
+        auto patterns = std::make_unique<PatternBank>();
+        setup(map, *before, {});
+        auto after = std::make_unique<Project>(*before);
+        PadSound& p = after->tracks[0].pads[0];
+        p.cutoff = 48; p.resonance = 33; p.filter_amount = 21; p.level = 90; p.pan = 10; p.attack = 7; p.decay = 13; p.sustain = 61;
+        p.release = 29; p.velocity_sense = 77; p.filter_attack = 3; p.filter_decay = 41; p.filter_sustain = 59; p.filter_release = 11;
+        p.own_tempo = 1234;
+        after->tracks[0].mix.level = 90; after->tracks[0].mix.pan = -30;
+        MpcSave report;
+        save_into_mpc_project(d, map, *before, *patterns, *after, *patterns, report);
+        CHECK(report.pads == 1 && report.tracks == 1);
+        const Value& program = *d.root.find("data")->find("tracks")->items[0].find("program");
+        const Value& a01 = program.find("drum")->find("instruments")->items[0];
+        const Value* filter = a01.find("synthSection")->find("filterData")->find("value0");
+        CHECK(filter->find("filterCutoff")->text == "0.47999998927116396");
+        auto is_float = [](const Value* v) { return v && v->text.find('.') != std::string::npos && double(float(v->number())) == v->number(); };
+        const Value* synth = a01.find("synthSection");
+        for (const Value* v : {filter->find("filterCutoff"), filter->find("filterResonance"), filter->find("filterEnvelopeAmount"),
+                               a01.find("mixable")->find("volume"), a01.find("mixable")->find("pan"), a01.find("tempo"),
+                               synth->find("velocitySensitivity"), program.find("mixable")->find("volume"), program.find("mixable")->find("pan")})
+            CHECK(is_float(v));
+        for (const char* envelope : {"ampEnvelope", "filterEnvelope"})
+            for (const char* stage : {"Attack", "Decay", "Sustain", "Release"}) CHECK(is_float(synth->find(envelope)->find(stage)->find("value0")));
+        CHECK(a01.find("mixable")->find("pan")->text == spelled(mpc_float(0.6)) && program.find("mixable")->find("pan")->text == spelled(mpc_float(0.2)));
+        CHECK(a01.find("mixable")->find("volume")->text != "0.7079457640647888" && a01.find("tempo")->text == spelled(mpc_float(123.4)));
+    }
 }
 
 // An older MPC Sample project brought up to the stock app's layout (shell/xpj_upgrade.h): members in the schema's

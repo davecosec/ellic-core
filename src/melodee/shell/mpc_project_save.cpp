@@ -98,6 +98,10 @@ void put(Value* v, double value) {
     if (v->is_number() && v->text.find_first_of(".eE") == std::string::npos) v->set_integer(std::llround(value));
     else v->set_number(value);
 }
+// A fraction the stock app keeps in a float (a pad's or a mixer's level and pan, envelopes, filter, velocity sense, a
+// sample's tempo): written as the float's value, as the stock app writes it (filterCutoff 48 % as 0.47999998927116396).
+// Every number with a point in the local 1.4.0.8 files is a float's value; bpm and masterTempo had no fraction there.
+void put_float(Value* v, double value) { put(v, mpc_float(value)); }
 void put_flag(Value* v, bool on) {
     if (v) v->set_bool(on);
 }
@@ -130,8 +134,8 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
     const int layer_fine = layer && !m.layered ? int(at(layer, {"fineTune"}) ? at(layer, {"fineTune"})->integer() : 0) : 0;
     if (a.pitch != b.pitch) put(instrument.find("coarseTune"), a.pitch - layer_coarse);
     if (a.fine != b.fine) put(instrument.find("fineTune"), a.fine - layer_fine);
-    if (a.level != b.level) put(at(&instrument, {"mixable", "volume"}), volume_of(a.level));
-    if (a.pan != b.pan) put(at(&instrument, {"mixable", "pan"}), 0.5 + a.pan / 100.0);
+    if (a.level != b.level) put_float(at(&instrument, {"mixable", "volume"}), volume_of(a.level));
+    if (a.pan != b.pan) put_float(at(&instrument, {"mixable", "pan"}), 0.5 + a.pan / 100.0);
     if (a.play != b.play || a.loop != b.loop) {
         const bool gate = a.play == PadPlay::Gate;
         // Note On and Loop are two toggles in 1.4.0.8: triggerMode 2 while Note On is on, else 3 with Loop, else 0, and
@@ -148,26 +152,26 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
     if (a.group != b.group) put(instrument.find("whichMuteGroup"), a.group);
     if (a.mono != b.mono) put_flag(instrument.find("monophonic"), a.mono);
     if (a.loop_lock != b.loop_lock) put_flag(instrument.find("loopLock"), a.loop_lock);
-    if (a.attack != b.attack) put(at(amp, {"Attack", "value0"}), a.attack / 100.0);
-    if (a.decay != b.decay) put(at(amp, {"Decay", "value0"}), a.decay / 100.0);
-    if (a.sustain != b.sustain) put(at(amp, {"Sustain", "value0"}), a.sustain / 100.0);
-    if (a.release != b.release) put(at(amp, {"Release", "value0"}), a.release / 100.0);
+    if (a.attack != b.attack) put_float(at(amp, {"Attack", "value0"}), a.attack / 100.0);
+    if (a.decay != b.decay) put_float(at(amp, {"Decay", "value0"}), a.decay / 100.0);
+    if (a.sustain != b.sustain) put_float(at(amp, {"Sustain", "value0"}), a.sustain / 100.0);
+    if (a.release != b.release) put_float(at(amp, {"Release", "value0"}), a.release / 100.0);
     if (a.decay_from_start != b.decay_from_start) put_flag(at(amp, {"DecayFromEnd", "value0"}), !a.decay_from_start);
-    if (a.velocity_sense != b.velocity_sense) put(at(synth, {"velocitySensitivity"}), a.velocity_sense / 100.0);
+    if (a.velocity_sense != b.velocity_sense) put_float(at(synth, {"velocitySensitivity"}), a.velocity_sense / 100.0);
     if (a.filter != b.filter) put(at(filter, {"filterType"}), filter_code(a.filter));
-    if (a.cutoff != b.cutoff) put(at(filter, {"filterCutoff"}), a.cutoff / 100.0);
-    if (a.resonance != b.resonance) put(at(filter, {"filterResonance"}), a.resonance / 100.0);
-    if (a.filter_amount != b.filter_amount) put(at(filter, {"filterEnvelopeAmount"}), a.filter_amount / 100.0);
-    if (a.filter_attack != b.filter_attack) put(at(fenv, {"Attack", "value0"}), a.filter_attack / 100.0);
-    if (a.filter_decay != b.filter_decay) put(at(fenv, {"Decay", "value0"}), a.filter_decay / 100.0);
-    if (a.filter_sustain != b.filter_sustain) put(at(fenv, {"Sustain", "value0"}), a.filter_sustain / 100.0);
-    if (a.filter_release != b.filter_release) put(at(fenv, {"Release", "value0"}), a.filter_release / 100.0);
+    if (a.cutoff != b.cutoff) put_float(at(filter, {"filterCutoff"}), a.cutoff / 100.0);
+    if (a.resonance != b.resonance) put_float(at(filter, {"filterResonance"}), a.resonance / 100.0);
+    if (a.filter_amount != b.filter_amount) put_float(at(filter, {"filterEnvelopeAmount"}), a.filter_amount / 100.0);
+    if (a.filter_attack != b.filter_attack) put_float(at(fenv, {"Attack", "value0"}), a.filter_attack / 100.0);
+    if (a.filter_decay != b.filter_decay) put_float(at(fenv, {"Decay", "value0"}), a.filter_decay / 100.0);
+    if (a.filter_sustain != b.filter_sustain) put_float(at(fenv, {"Sustain", "value0"}), a.filter_sustain / 100.0);
+    if (a.filter_release != b.filter_release) put_float(at(fenv, {"Release", "value0"}), a.filter_release / 100.0);
     if (a.warp != b.warp) {
         put_flag(instrument.find("warpEnable"), a.warp != warp_off);
         put_flag(instrument.find("bpmLock"), a.warp == warp_seq);
         if (a.warp >= warp_min) put(instrument.find("stretchPercentage"), a.warp);
     }
-    if (a.own_tempo != b.own_tempo && a.own_tempo) put(instrument.find("tempo"), a.own_tempo / 10.0);
+    if (a.own_tempo != b.own_tempo && a.own_tempo) put_float(instrument.find("tempo"), a.own_tempo / 10.0);
     // Offset: the layer's, -trunc(percent x 99.99); Pad Link: the pad's bank x 16 + the pad of that bank, 0 none.
     if (a.offset != b.offset) {
         Value* offset = layer && !m.layered ? layer->find("offset") : nullptr;
@@ -351,7 +355,7 @@ bool put_sample(Value& data, Value* program, Value* instruments, unsigned n, Mpc
         Value entry = parsed(sample_template);
         entry.find("name")->set_string(stem);
         entry.find("path")->set_string(name);
-        if (pad.own_tempo) entry.find("metadata")->find("tempo")->set_number(pad.own_tempo / 10.0);
+        if (pad.own_tempo) entry.find("metadata")->find("tempo")->set_number(mpc_float(pad.own_tempo / 10.0));
         list->items.push_back(std::move(entry));
     };
     add(data.find("samples"));
@@ -458,8 +462,8 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
         Value* program = track.find("program");
         if (a.mix.level != b.mix.level || a.mix.pan != b.mix.pan || a.mix.mute != b.mix.mute || a.mix.solo != b.mix.solo) {
             Value* mix = at(program, {"mixable"});
-            if (a.mix.level != b.mix.level) put(at(mix, {"volume"}), volume_of(a.mix.level));
-            if (a.mix.pan != b.mix.pan) put(at(mix, {"pan"}), 0.5 + a.mix.pan / 100.0);
+            if (a.mix.level != b.mix.level) put_float(at(mix, {"volume"}), volume_of(a.mix.level));
+            if (a.mix.pan != b.mix.pan) put_float(at(mix, {"pan"}), 0.5 + a.mix.pan / 100.0);
             if (a.mix.mute != b.mix.mute) put_flag(at(mix, {"mute"}), a.mix.mute);
             if (a.mix.solo != b.mix.solo) put_flag(at(mix, {"solo"}), a.mix.solo);
             ++report.tracks;
