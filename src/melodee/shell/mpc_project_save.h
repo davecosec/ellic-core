@@ -13,22 +13,42 @@
 // that project's own text (shell/xpj_document.h): only what changed since it was read, each part where it came from,
 // so the rest of the file stays as the MPC wrote it. Written: a kit pad's level, pan, tune, region, Note On, loop,
 // reverse, mute group, mono, envelopes, velocity sense, filter, filter envelope and warp; a WAV file put on a pad (its
-// layer, its slice, the project's samples list; the file itself is for the caller to copy into the project's data
-// folder); a kit track's level, pan, mute and solo; the tempo (the project's or each sequence's); a kit track's notes
-// and its sequences' lengths, a sequence made in the MPC's own shape the first time a pattern has notes. `map` follows
-// what was written. A change the file has no place for here (a new track, a step lock) is counted, not written.
+// layer, its slice, both samples lists, the project's and the track program's, as the stock app keeps them; a sample
+// no layer uses any more leaves both; the file itself is for the caller to copy into the project's data folder); a kit
+// track's level, pan, mute and solo; the tempo (the project's or each sequence's); a kit track's notes and its
+// sequences' lengths, a sequence made in the MPC's own shape the first time a pattern has notes. `map` follows what was
+// written. A change the file has no place for here (a new track, a step lock) is counted, not written.
 // Plain data: no JUCE, for the shell and the host tests.
 namespace melodee {
 
 struct MpcSave {
     unsigned pads = 0, tracks = 0, patterns = 0, tempos = 0, sequences = 0; // parts written; sequences: made
     unsigned left_out = 0; // changes not written: no place for them in the file yet
-    std::vector<std::string> copy; // sample files put on pads: to copy into the project's data folder (by file name)
+    // A sample file put on a pad, to copy into the project's data folder as `name` (its name there + ".wav", which the
+    // samples lists and the layer give it).
+    struct Copy { std::string from, name; };
+    std::vector<Copy> copy;
 };
 
 // `frames`: a WAV file's length in frames (for a pad's slice that runs to the end); none: 0.
+// `sample_name`: the name a WAV file put on a pad takes in the project, without ".wav" (mpc_sample_name() gives the
+// stock app's); none or "": the file's own name less its extension.
 void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Project& before, const PatternBank& before_patterns,
                            const Project& after, const PatternBank& after_patterns, MpcSave& report,
-                           const std::function<uint32_t(const std::string&)>& frames = {});
+                           const std::function<uint32_t(const std::string&)>& frames = {},
+                           const std::function<std::string(const std::string&)>& sample_name = {});
+
+// The name the stock app (1.4.0.8) gives a sample loaded onto a pad: `stem` (the file's name less its extension), or,
+// when `taken` says a sample file of that name is there already, `stem` with three digits added, the first number free
+// ("PT Tone001", then "PT Tone002"). "" when 999 are taken.
+std::string mpc_sample_name(const std::string& stem, const std::function<bool(const std::string&)>& taken);
+
+// The sample files the project's drum layers name (`sampleFile`), each once, in the file's order.
+std::vector<std::string> mpc_layer_files(const xpj::Document& document);
+
+// The stock app's RESOLVE for samples not found: every layer naming one of `files` (any case) keeps its settings but no
+// longer names a sample (`sampleName` and `sampleFile` ""), and the files leave the project's and every program's
+// samples lists. The count of layers changed.
+unsigned drop_mpc_samples(xpj::Document& document, const std::vector<std::string>& files);
 
 } // namespace melodee

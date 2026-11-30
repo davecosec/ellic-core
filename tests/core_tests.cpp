@@ -9807,8 +9807,8 @@ void mpc_project_save_new_parts() {
         "{\"data\": {\"masterTempo\": 128.0, \"samples\": [], \"tracks\": ["
         "{\"name\": \"Drum 001\", \"program\": {\"type\": 0, \"drum\": {\"instruments\": [{\"triggerMode\": 0, \"layersv\": ["
         "{\"active\": true, \"sampleName\": \"\", \"sampleFile\": \"\", \"sliceInfo\": {\"Start\": 0, \"End\": 0, \"LoopStart\": 0}}]},"
-        "{\"triggerMode\": 0, \"layersv\": [{\"active\": true, \"sampleName\": \"\", \"sampleFile\": \"\", \"sliceInfo\": {\"Start\": 0, \"End\": 0, \"LoopStart\": 0}}]}]}}},"
-        "{\"name\": \"Submix 1\", \"program\": {\"type\": 8}}],"
+        "{\"triggerMode\": 0, \"layersv\": [{\"active\": true, \"sampleName\": \"\", \"sampleFile\": \"\", \"sliceInfo\": {\"Start\": 0, \"End\": 0, \"LoopStart\": 0}}]}]}, \"samples\": []}},"
+        "{\"name\": \"Submix 1\", \"program\": {\"type\": 8, \"samples\": []}}],"
         "\"sequences\": [{\"key\": 5, \"value\": {\"name\": \"Sequence 06\"}}, {\"key\": 0, \"value\": {\"name\": \"Sequence 01\"}}]}}";
     Document d;
     CHECK(parse(text, d).empty());
@@ -9830,12 +9830,17 @@ void mpc_project_save_new_parts() {
     after_patterns->at[0][2].length = 7680;
     MpcSave report;
     save_into_mpc_project(d, map, *before, *patterns, *after, *after_patterns, report, [](const std::string&) { return 22050u; });
-    CHECK(report.left_out == 0 && report.sequences == 1 && report.copy.size() == 1 && report.copy[0] == "/media/card/Samples/Kick 1.wav");
+    CHECK(report.left_out == 0 && report.sequences == 1 && report.copy.size() == 1);
+    CHECK(report.copy[0].from == "/media/card/Samples/Kick 1.wav" && report.copy[0].name == "Kick 1.wav");
     Value* data = d.root.find("data");
     Value* layer = &data->find("tracks")->items[0].find("program")->find("drum")->find("instruments")->items[1].find("layersv")->items[0];
     CHECK(layer->find("sampleName")->text == "Kick 1" && layer->find("sampleFile")->text == "Kick 1.wav");
     CHECK(layer->find("sliceInfo")->find("End")->text == "22049"); // a whole sample: its last frame
     CHECK(data->find("samples")->items.size() == 1 && data->find("samples")->items[0].find("path")->text == "Kick 1.wav");
+    // The track's program lists it too, as the stock app writes both; the other track's program does not.
+    const Value* program_list = data->find("tracks")->items[0].find("program")->find("samples");
+    CHECK(program_list->items.size() == 1 && program_list->items[0].find("name")->text == "Kick 1");
+    CHECK(data->find("tracks")->items[1].find("program")->find("samples")->items.empty());
     CHECK(map.tracks[0].pad[1].instrument == 1 && map.tracks[0].pad[1].layer == 0);
     // The sequence: between 5 and 0, by key, highest first, a clip for each track; the map follows.
     const auto& sequences = data->find("sequences")->items;
@@ -9851,6 +9856,71 @@ void mpc_project_save_new_parts() {
     const std::string written = write(d);
     Document again;
     CHECK(parse(written, again).empty() && write(again) == written);
+}
+
+// The stock app's names for samples put on pads (FINDINGS, project data folders): its own name, or numbered when a
+// file of that name is there; uppercase extensions listed as ".wav"; a sample no layer uses leaves both lists; RESOLVE
+// for samples not found empties their layers and lists.
+void mpc_project_save_sample_names() {
+    using namespace melodee::xpj;
+    CHECK(mpc_sample_name("PT Tone", {}) == "PT Tone");
+    CHECK(mpc_sample_name("PT Tone", [](const std::string& n) { return n == "PT Tone"; }) == "PT Tone001");
+    CHECK(mpc_sample_name("PT Tone", [](const std::string& n) { return n == "PT Tone" || n == "PT Tone001"; }) == "PT Tone002");
+    CHECK(mpc_sample_name("PT Tone", [](const std::string& n) { return n != "PT Tone002"; }) == "PT Tone002");
+    CHECK(mpc_sample_name("Sample 006001", [](const std::string& n) { return n == "Sample 006001"; }) == "Sample 006001001");
+    CHECK(mpc_sample_name("x", [](const std::string&) { return true; }).empty());
+    const std::string text =
+        "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n"
+        "{\"data\": {\"samples\": [{\"name\": \"Old\", \"path\": \"Old.wav\"}, {\"name\": \"Kept\", \"path\": \"Kept.wav\"}], \"tracks\": ["
+        "{\"name\": \"Drum 001\", \"program\": {\"type\": 0, \"drum\": {\"instruments\": ["
+        "{\"layersv\": [{\"active\": true, \"sampleName\": \"Old\", \"sampleFile\": \"Old.WAV\", \"sliceInfo\": {\"Start\": 0, \"End\": 9, \"LoopStart\": 0}}]},"
+        "{\"layersv\": [{\"active\": true, \"sampleName\": \"Kept\", \"sampleFile\": \"Kept.wav\", \"sliceInfo\": {\"Start\": 0, \"End\": 9, \"LoopStart\": 0}}]},"
+        "{\"layersv\": [{\"active\": true, \"sampleName\": \"Kept\", \"sampleFile\": \"Kept.wav\", \"sliceInfo\": {\"Start\": 0, \"End\": 9, \"LoopStart\": 0}}]}]},"
+        "\"samples\": [{\"name\": \"Kept\", \"path\": \"Kept.wav\"}, {\"name\": \"Old\", \"path\": \"Old.wav\"}]}}]}}";
+    Document d;
+    CHECK(parse(text, d).empty());
+    CHECK((mpc_layer_files(d) == std::vector<std::string> {"Old.WAV", "Kept.wav"}));
+    auto before = std::make_unique<Project>();
+    auto patterns = std::make_unique<PatternBank>();
+    before->tracks[0].engine = EngineKind::Sampler;
+    std::snprintf(before->samples.edit(0).path, sizeof(SampleRef::path), "%s", "/data/TempProjects/Temp-Project_[ProjectData]/Old.WAV");
+    std::snprintf(before->samples.edit(1).path, sizeof(SampleRef::path), "%s", "/data/TempProjects/Temp-Project_[ProjectData]/Kept.wav");
+    for (unsigned n = 0; n < 3; ++n) before->tracks[0].pads[n].sample = n ? 1 : 0;
+    MpcProjectMap map;
+    map.tracks[0].json = 0; map.tracks[0].kit = true; map.tracks[0].name = "Drum 001";
+    for (unsigned n = 0; n < 3; ++n) { map.tracks[0].pad[n].instrument = int16_t(n); map.tracks[0].pad[n].layer = 0; }
+    // A1 and A3 get the same file anew (a.wav from the card), named by the caller as the stock app names it.
+    auto after = std::make_unique<Project>(*before);
+    std::snprintf(after->samples.edit(2).path, sizeof(SampleRef::path), "%s", "/media/card/MPC-Sample/Samples/PT Tone.WAV");
+    after->tracks[0].pads[0].sample = 2;
+    after->tracks[0].pads[2].sample = 2;
+    MpcSave report;
+    unsigned asked = 0;
+    save_into_mpc_project(d, map, *before, *patterns, *after, *patterns, report, [](const std::string&) { return 10u; },
+                          [&](const std::string& path) { ++asked; return path.find("PT Tone") != std::string::npos ? std::string("PT Tone001") : std::string(); });
+    CHECK(asked == 2 && report.left_out == 0);
+    CHECK(report.copy.size() == 1 && report.copy[0].from == "/media/card/MPC-Sample/Samples/PT Tone.WAV" && report.copy[0].name == "PT Tone001.wav");
+    Value* data = d.root.find("data");
+    const auto& instruments = data->find("tracks")->items[0].find("program")->find("drum")->find("instruments")->items;
+    CHECK(instruments[0].find("layersv")->items[0].find("sampleFile")->text == "PT Tone001.wav");
+    CHECK(instruments[0].find("layersv")->items[0].find("sampleName")->text == "PT Tone001");
+    CHECK(instruments[2].find("layersv")->items[0].find("sampleFile")->text == "PT Tone001.wav");
+    // Old (its layer had "Old.WAV") is in no layer now: gone from both lists; Kept stays on A2; the new one once each.
+    auto paths = [](const Value* list) {
+        std::vector<std::string> out;
+        for (const auto& e : list->items) out.push_back(e.find("path")->text);
+        return out;
+    };
+    CHECK((paths(data->find("samples")) == std::vector<std::string> {"Kept.wav", "PT Tone001.wav"}));
+    CHECK((paths(data->find("tracks")->items[0].find("program")->find("samples")) == std::vector<std::string> {"Kept.wav", "PT Tone001.wav"}));
+    // RESOLVE: Kept.wav not found; its layer (A2's) keeps its slice but names nothing, and it leaves both lists.
+    CHECK(drop_mpc_samples(d, {"KEPT.wav"}) == 1);
+    CHECK(instruments[1].find("layersv")->items[0].find("sampleFile")->text.empty());
+    CHECK(instruments[1].find("layersv")->items[0].find("sampleName")->text.empty());
+    CHECK(instruments[1].find("layersv")->items[0].find("sliceInfo")->find("End")->text == "9");
+    CHECK((paths(data->find("samples")) == std::vector<std::string> {"PT Tone001.wav"}));
+    CHECK((mpc_layer_files(d) == std::vector<std::string> {"PT Tone001.wav"}));
+    CHECK(drop_mpc_samples(d, {}) == 0);
 }
 
 void mpc_project_save_changes() {
@@ -11246,6 +11316,7 @@ int main() {
     xpj_stock_writes();
     mpc_project_save_changes();
     mpc_project_save_new_parts();
+    mpc_project_save_sample_names();
     bank_sets();
     elektron_sequencing();
     clock_960();

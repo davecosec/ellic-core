@@ -245,17 +245,65 @@ bool save_notes(Value& clip, const MpcProjectMap::Track& m, const Pattern& befor
     return all;
 }
 
-bool is_wav(const std::string& path) {
-    if (path.size() < 4) return false;
-    std::string tail = path.substr(path.size() - 4);
-    for (auto& c : tail) c = char(std::tolower(static_cast<unsigned char>(c)));
-    return tail == ".wav";
+std::string lower(std::string s) {
+    for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+bool is_wav(const std::string& path) { return path.size() >= 4 && lower(path.substr(path.size() - 4)) == ".wav"; }
+// Two sample file names for the same file: the stock app lists "x.wav" for a layer's "x.WAV".
+bool same_file(const std::string& a, const std::string& b) { return lower(a) == lower(b); }
+
+// Each drum layer of each track's program, in the file's order.
+template <class V, class Fn> void each_layer(V& data, Fn fn) {
+    auto* tracks = data.find("tracks");
+    if (!tracks || !tracks->is_array()) return;
+    for (auto& track : tracks->items) {
+        auto* program = track.find("program");
+        auto* drum = program ? program->find("drum") : nullptr;
+        auto* instruments = drum ? drum->find("instruments") : nullptr;
+        if (!instruments || !instruments->is_array()) continue;
+        for (auto& instrument : instruments->items)
+            if (auto* layers = instrument.find("layersv"); layers && layers->is_array())
+                for (auto& layer : layers->items) fn(layer);
+    }
+}
+// The project's samples list and each track program's: an entry for `file` in each, or none in any.
+template <class Fn> void each_list(Value& data, Fn fn) {
+    if (Value* list = data.find("samples"); list && list->is_array()) fn(*list);
+    if (Value* tracks = data.find("tracks"); tracks && tracks->is_array())
+        for (auto& track : tracks->items)
+            if (Value* list = at(&track, {"program", "samples"}); list && list->is_array()) fn(*list);
+}
+bool lists(const Value& list, const std::string& file) {
+    return std::any_of(list.items.begin(), list.items.end(), [&](const Value& entry) {
+        const Value* p = entry.find("path");
+        return p && p->is_string() && same_file(p->text, file);
+    });
+}
+void unlist(Value& data, const std::string& file) {
+    each_list(data, [&](Value& list) {
+        list.items.erase(std::remove_if(list.items.begin(), list.items.end(), [&](const Value& entry) {
+            const Value* p = entry.find("path");
+            return p && p->is_string() && same_file(p->text, file);
+        }), list.items.end());
+    });
+}
+bool in_use(Value& data, const std::string& file) {
+    bool used = false;
+    each_layer(data, [&](Value& layer) {
+        const Value* f = layer.find("sampleFile");
+        used = used || (f && f->is_string() && !f->text.empty() && same_file(f->text, file));
+    });
+    return used;
 }
 
 // A WAV file put on pad `n`: its layer (the pad's sounding one, else the first) names it, its slice is the pad's
-// region, the project's samples list has it. False when it cannot be (not a WAV file, no such pad).
-bool put_sample(Value& data, Value* instruments, unsigned n, MpcProjectMap::Pad& pm, const Project& after, const PadSound& pad,
-                const std::function<uint32_t(const std::string&)>& frames, MpcSave& report) {
+// region, the project's and the program's samples lists have it, as the stock app writes them: the name is
+// `sample_name`'s (else the file's own), the file in the project is the name + ".wav". The file the layer named
+// before goes into `replaced`. False when it cannot be (not a WAV file, no such pad).
+bool put_sample(Value& data, Value* program, Value* instruments, unsigned n, MpcProjectMap::Pad& pm, const Project& after,
+                const PadSound& pad, const std::function<uint32_t(const std::string&)>& frames,
+                const std::function<std::string(const std::string&)>& sample_name, std::vector<std::string>& replaced, MpcSave& report) {
     if (pad.sample >= sample_slots) return false;
     const std::string path = after.samples[pad.sample].path;
     if (path.empty() || !is_wav(path) || !instruments || n >= instruments->items.size()) return false;
@@ -264,8 +312,11 @@ bool put_sample(Value& data, Value* instruments, unsigned n, MpcProjectMap::Pad&
     if (!layers || layers->items.empty()) return false;
     const unsigned at = pm.layer >= 0 && size_t(pm.layer) < layers->items.size() ? unsigned(pm.layer) : 0;
     Value& layer = layers->items[at];
-    const std::filesystem::path file(path);
-    const std::string name = file.filename().string(), stem = file.stem().string();
+    std::string stem = sample_name ? sample_name(path) : std::string();
+    if (stem.empty()) stem = std::filesystem::path(path).stem().string();
+    const std::string name = stem + ".wav";
+    if (const Value* was = layer.find("sampleFile"); was && was->is_string() && !was->text.empty() && !same_file(was->text, name))
+        replaced.push_back(was->text);
     if (Value* v = layer.find("sampleName")) v->set_string(stem);
     if (Value* v = layer.find("sampleFile")) v->set_string(name);
     put_flag(layer.find("active"), true);
@@ -274,21 +325,18 @@ bool put_sample(Value& data, Value* instruments, unsigned n, MpcProjectMap::Pad&
     const uint32_t length = pad.end || !frames ? 0 : frames(path); // a whole sample: its last frame, as the stock app writes it
     put(at_key(slice, "End"), pad.end ? double(pad.end) : length ? double(length - 1) : 0.0);
     put(at_key(slice, "LoopStart"), pad.loop_start);
-    if (Value* samples = data.find("samples"); samples && samples->is_array()) {
-        bool listed = false;
-        for (const auto& entry : samples->items) {
-            const Value* p = entry.find("path");
-            listed = listed || (p && p->text == name);
-        }
-        if (!listed) {
-            Value entry = parsed(sample_template);
-            entry.find("name")->set_string(stem);
-            entry.find("path")->set_string(name);
-            if (pad.own_tempo) entry.find("metadata")->find("tempo")->set_number(pad.own_tempo / 10.0);
-            samples->items.push_back(std::move(entry));
-        }
-    }
-    report.copy.push_back(path);
+    auto add = [&](Value* list) {
+        if (!list || !list->is_array() || lists(*list, name)) return;
+        Value entry = parsed(sample_template);
+        entry.find("name")->set_string(stem);
+        entry.find("path")->set_string(name);
+        if (pad.own_tempo) entry.find("metadata")->find("tempo")->set_number(pad.own_tempo / 10.0);
+        list->items.push_back(std::move(entry));
+    };
+    add(data.find("samples"));
+    add(program ? program->find("samples") : nullptr);
+    if (std::none_of(report.copy.begin(), report.copy.end(), [&](const MpcSave::Copy& c) { return same_file(c.name, name); }))
+        report.copy.push_back({path, name});
     pm.instrument = int16_t(n);
     pm.layer = int16_t(at);
     pm.to_model = 1;
@@ -365,12 +413,14 @@ void map_sequences(Value& data, MpcProjectMap& map) {
 
 void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Project& before, const PatternBank& before_patterns,
                            const Project& after, const PatternBank& after_patterns, MpcSave& report,
-                           const std::function<uint32_t(const std::string&)>& frames) {
+                           const std::function<uint32_t(const std::string&)>& frames,
+                           const std::function<std::string(const std::string&)>& sample_name) {
     Value* data = document.root.find("data");
     Value* tracks = data ? data->find("tracks") : nullptr;
     Value* sequences = data ? data->find("sequences") : nullptr;
     if (!tracks || !tracks->is_array()) return;
     const uint32_t bar_pulses = after.bar_ticks() * mpc_ticks;
+    std::vector<std::string> replaced; // sample files layers named before a WAV file was put on their pads
 
     for (unsigned t = 0; t < track_count; ++t) {
         auto& m = map.tracks[t];
@@ -396,7 +446,7 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
             auto& pm = m.pad[n];
             PadSound was = b.pads[n];
             if (a.pads[n].sample != b.pads[n].sample) { // a WAV file put on the pad: its layer and slice name it
-                if (!put_sample(*data, instruments, n, pm, after, a.pads[n], frames, report)) { ++report.left_out; continue; }
+                if (!put_sample(*data, program, instruments, n, pm, after, a.pads[n], frames, sample_name, replaced, report)) { ++report.left_out; continue; }
                 was.sample = a.pads[n].sample;
                 was.start = a.pads[n].start; was.end = a.pads[n].end; was.loop_start = a.pads[n].loop_start;
             }
@@ -443,6 +493,10 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
         }
     }
 
+    // A sample no layer uses any more leaves the samples lists, as the stock app keeps them.
+    for (const auto& file : replaced)
+        if (!in_use(*data, file)) unlist(*data, file);
+
     // The tempo: the project's own (masterTempo) or each sequence's.
     if (after.seq_tempo != before.seq_tempo) put_flag(data->find("masterTempoEnabled"), !after.seq_tempo);
     if (after.tempo != before.tempo && !after.seq_tempo) { put(data->find("masterTempo"), after.tempo / 10.0); ++report.tempos; }
@@ -454,6 +508,45 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
         put(sequence->find("bpm"), after.pattern_tempo[p] / 10.0);
         ++report.tempos;
     }
+}
+
+std::string mpc_sample_name(const std::string& stem, const std::function<bool(const std::string&)>& taken) {
+    if (!taken || !taken(stem)) return stem;
+    for (unsigned n = 1; n < 1000; ++n) {
+        char digits[4];
+        std::snprintf(digits, sizeof(digits), "%03u", n);
+        if (!taken(stem + digits)) return stem + digits;
+    }
+    return {};
+}
+
+std::vector<std::string> mpc_layer_files(const xpj::Document& document) {
+    std::vector<std::string> files;
+    const Value* data = document.root.find("data");
+    if (!data) return files;
+    each_layer(*data, [&](const Value& layer) {
+        const Value* f = layer.find("sampleFile");
+        if (f && f->is_string() && !f->text.empty() && std::find(files.begin(), files.end(), f->text) == files.end()) files.push_back(f->text);
+    });
+    return files;
+}
+
+unsigned drop_mpc_samples(xpj::Document& document, const std::vector<std::string>& files) {
+    Value* data = document.root.find("data");
+    if (!data || files.empty()) return 0;
+    auto missing = [&](const std::string& file) {
+        return std::any_of(files.begin(), files.end(), [&](const std::string& f) { return same_file(f, file); });
+    };
+    unsigned changed = 0;
+    each_layer(*data, [&](Value& layer) {
+        Value* f = layer.find("sampleFile");
+        if (!f || !f->is_string() || f->text.empty() || !missing(f->text)) return;
+        f->set_string("");
+        if (Value* name = layer.find("sampleName")) name->set_string("");
+        ++changed;
+    });
+    for (const auto& file : files) unlist(*data, file);
+    return changed;
 }
 
 } // namespace melodee
