@@ -32,6 +32,7 @@
 #include "melodee/shell/stem_writer.h"
 #include "melodee/shell/xpj_document.h"
 #include "melodee/shell/mpc_project_save.h"
+#include "melodee/shell/xpj_upgrade.h"
 #include "melodee/shell/expansion_install.h"
 #include "melodee/engine/stream_pager.h"
 #include "melodee/shell/sample_cache.h"
@@ -9938,6 +9939,74 @@ void mpc_project_save_changes() {
     CHECK(sample.left_out == 1);
 }
 
+// An older MPC Sample project brought up to the stock app's layout (shell/xpj_upgrade.h): members in the schema's
+// order, versions, defaults, dropped members, and the stock app 1.4.0.8's own changes; untouched numbers keep text.
+void xpj_upgrade_layout() {
+    using namespace melodee::xpj;
+    const std::string schema_text =
+        "ACVS\n1.4.0.8\nPuristUpgradeSchema\njson\nLinux\n{\"patterns\":[\n"
+        "{\"path\":\"\",\"keys\":[\"data\"]},\n"
+        "{\"path\":\".data\",\"keys\":[\"version\",\"scene\",\"tracks\",\"sequences\",\"clipPlayerData\",\"looperLoopPool\"],\"version\":31,"
+        "\"defaults\":{\"looperLoopPool\":{\"clips\":[]}}},\n"
+        "{\"path\":\".data.clipPlayerData\",\"keys\":[\"version\",\"trackClipTransportMap\"],\"version\":1,\"defaults\":{\"version\":1}},\n"
+        "{\"path\":\".data.tracks[]\",\"keys\":[\"version\",\"name\",\"program\",\"volume\"],\"version\":6},\n"
+        "{\"path\":\".data.tracks[].program\",\"keys\":[\"version\",\"drum\",\"samples\"],\"version\":6,\"defaults\":{\"samples\":[]}},\n"
+        "{\"path\":\".data.tracks[].program.drum.instruments[]\",\"keys\":[\"version\",\"triggerMode\",\"synthSection\",\"layersv\",\"midiOutChannel\",\"velocityScale\"],"
+        "\"version\":29,\"defaults\":{\"velocityScale\":1.0}}\n]}";
+    UpgradeSchema schema;
+    CHECK(read_schema(schema_text, schema).empty() && schema.app == "1.4.0.8" && schema.data_version == 31);
+    const std::string pad = "{\"version\":25,\"midiOutChannel\":1,\"triggerMode\":3,\"synthSection\":{\"ampEnvelope\":{\"Attack\":{\"value0\":0.015748031437397003},"
+                            "\"Decay\":{\"value0\":0.04724400117993355}}},\"layersv\":[{\"sampleName\":\"%s\"}],\"userSelectableWarpPoolIndex\":14}";
+    auto pad_with = [&](const char* sample) { char text[512]; std::snprintf(text, sizeof text, pad.c_str(), sample); return std::string(text); };
+    const std::string old_text =
+        "ACVS\n0.1.0.1230\nSerialisableProjectData\njson\nLinux\n{\"data\":{\"version\":27,\"gone\":1,"
+        "\"scene\":{\"mapping\":[[\"B,0,2,Local,no\"]],\"value\":[[0.20000000298023225]]},"
+        "\"tracks\":[{\"version\":5,\"volume\":0.7079457640647888,\"name\":\"Zed\",\"solo\":false,\"samples\":[{\"name\":\"Kick\"}],"
+        "\"program\":{\"version\":5,\"drum\":{\"instruments\":[" + pad_with("Kick") + "," + pad_with("") + "]}}},"
+        "{\"version\":5,\"name\":\"Alpha\",\"program\":{\"version\":5,\"drum\":{\"inserts\":[{\"plugin\":{\"description\":{"
+        "\"name\":\"Colour Compressor\",\"descriptiveName\":\"Colour Compressor\",\"fileOrIdentifier\":\"Colour Compressor\",\"uid\":1128492400}}}]}}}],"
+        "\"sequences\":[{\"key\":17,\"value\":{\"name\":\"Sequence 18\"}}],"
+        "\"clipPlayerData\":{\"clipPlayerTransportState\":[[{\"key\":0,\"value\":1}],[{\"key\":0,\"value\":2}]]}}}";
+    Document d;
+    CHECK(parse(old_text, d).empty() && needs_upgrade(d, schema));
+    CHECK(upgrade(d, schema) && !needs_upgrade(d, schema) && d.header[1] == "1.4.0.8");
+    const Value& data = *d.root.find("data");
+    std::vector<std::string> keys;
+    for (const auto& m : data.members) keys.push_back(m.first);
+    CHECK((keys == std::vector<std::string> {"version", "scene", "tracks", "sequences", "clipPlayerData", "looperLoopPool"})); // order, "gone" dropped, default added
+    CHECK(data.find("version")->text == "31" && data.find("looperLoopPool")->find("clips")->is_array());
+    const Value& zed = data.find("tracks")->items[0];
+    keys.clear();
+    for (const auto& m : zed.members) keys.push_back(m.first);
+    CHECK((keys == std::vector<std::string> {"version", "name", "program", "volume"})); // "solo" gone, samples moved
+    CHECK(zed.find("volume")->text == "0.7079457640647888" && zed.find("version")->text == "6");
+    const Value& program = *zed.find("program");
+    CHECK(program.find("samples")->items.size() == 1 && program.find("samples")->items[0].find("name")->text == "Kick");
+    const Value& kick = program.find("drum")->find("instruments")->items[0];
+    const Value& empty = program.find("drum")->find("instruments")->items[1];
+    CHECK(kick.find("version")->text == "29" && kick.find("velocityScale")->text == "1.0" && !kick.find("userSelectableWarpPoolIndex"));
+    CHECK(kick.find("midiOutChannel")->text == "0" && kick.find("triggerMode")->text == "0"); // app 0.1.0's numbering
+    auto attack = [](const Value& p) { return p.find("synthSection")->find("ampEnvelope")->find("Attack")->find("value0")->text; };
+    auto decay = [](const Value& p) { return p.find("synthSection")->find("ampEnvelope")->find("Decay")->find("value0")->text; };
+    CHECK(attack(kick) == "0.015748031437397003" && decay(kick) == "0.04724400117993355"); // a pad with a sound keeps its own
+    CHECK(attack(empty) == "0.007874015718698502" && decay(empty) == "0.04724409431219101"); // an empty one: 1.4's defaults
+    const Value* insert = data.find("tracks")->items[1].find("program")->find("drum")->find("inserts");
+    CHECK(insert && insert->items.size() == 1); // no layout for it: kept, its contents laid out
+    const Value& description = *insert->items[0].find("plugin")->find("description");
+    CHECK(description.find("name")->text == "Color Compressor" && description.find("fileOrIdentifier")->text == "Color Compressor"
+          && description.find("uid")->text == "1128484176");
+    CHECK(data.find("sequences")->items[0].find("value")->find("name")->text == "Seq B02");
+    const Value& player = *data.find("clipPlayerData");
+    CHECK(player.members.size() == 2 && player.find("version")->text == "1");
+    const auto& map = player.find("trackClipTransportMap")->items; // keyed by track name, in name order
+    CHECK(map.size() == 2 && map[0].find("key")->text == "Alpha" && map[0].find("value")->items[0].find("value")->text == "2");
+    const Value& scene = *data.find("scene");
+    CHECK(scene.find("mapping")->items[0].items.size() == 265 && scene.find("mapping")->items[0].items[264].text.empty());
+    CHECK(scene.find("value")->items[0].items.size() == 265 && scene.find("value")->items[0].items[0].text == "0.20000000298023225");
+    Document again;
+    CHECK(parse(write(d), again).empty() && !upgrade(again, schema)); // current now: nothing more to do
+}
+
 void xpj_document_round_trip() {
     using namespace melodee::xpj;
     const std::string text = "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\n\"data\": {\n\"version\": 31,\n"
@@ -11075,6 +11144,7 @@ void recall_lengths() {
 
 int main() {
     xpj_document_round_trip();
+    xpj_upgrade_layout();
     mpc_project_save_changes();
     mpc_project_save_new_parts();
     bank_sets();
