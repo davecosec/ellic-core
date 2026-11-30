@@ -327,7 +327,7 @@ bool apply_stock_midi(Value& data, const StockMidi& midi) {
     };
     for (auto& track : tracks->items) {
         bool device = false;
-        for (const auto [route, port] : {std::pair {"midiInputRoute", "inputPort"}, std::pair {"midiOutputRoute", "outputPort"}}) {
+        for (const auto& [route, port] : {std::pair {"midiInputRoute", "inputPort"}, std::pair {"midiOutputRoute", "outputPort"}}) {
             Value* p = find_path(track, {route, port});
             if (!p || !p->is_object()) continue;
             set_text(p->find("os"), midi.os);
