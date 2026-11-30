@@ -9858,6 +9858,40 @@ void mpc_project_save_new_parts() {
     CHECK(parse(written, again).empty() && write(again) == written);
 }
 
+// Empty kit pads load at the defaults whether or not a pad of their track has a sample (the rule for files from before
+// parity phase 4 is for pads with a sample): a save and a load never change them, so a project read from an MPC
+// Sample project and saved into it again shows no change on its empty pads (left out, as pads with nothing in the file).
+void empty_pads_round_trip() {
+    using namespace melodee::xpj;
+    const PadSound fresh;
+    auto p = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    p->tracks[0].engine = EngineKind::Sampler;
+    auto once = std::make_unique<Project>();
+    auto once_bank = std::make_unique<PatternBank>();
+    CHECK(load_project(save_project(*p, *bank), *once, *once_bank).empty());
+    CHECK(once->tracks[0].pads[5].mono == fresh.mono && once->tracks[0].pads[5].decay_from_start == fresh.decay_from_start);
+    std::snprintf(once->samples.edit(0).path, sizeof(SampleRef::path), "%s", "/media/card/a.wav");
+    once->tracks[0].pads[0].sample = 0;
+    auto twice = std::make_unique<Project>();
+    auto twice_bank = std::make_unique<PatternBank>();
+    CHECK(load_project(save_project(*once, *once_bank), *twice, *twice_bank).empty());
+    for (unsigned n = 1; n < sampler_pads; ++n)
+        CHECK(twice->tracks[0].pads[n].mono == once->tracks[0].pads[n].mono && twice->tracks[0].pads[n].decay_from_start == once->tracks[0].pads[n].decay_from_start);
+    // Saved into an MPC project: only the pad given a sample counts, none of the 127 empty ones.
+    const std::string text =
+        "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n"
+        "{\"data\": {\"samples\": [], \"tracks\": [{\"name\": \"Drum 001\", \"program\": {\"type\": 0, \"drum\": {\"instruments\": ["
+        "{\"layersv\": [{\"active\": true, \"sampleName\": \"\", \"sampleFile\": \"\", \"sliceInfo\": {\"Start\": 0, \"End\": 0, \"LoopStart\": 0}}]}]}, \"samples\": []}}]}}";
+    Document d;
+    CHECK(parse(text, d).empty());
+    MpcProjectMap map;
+    map.tracks[0].json = 0; map.tracks[0].kit = true; map.tracks[0].name = "Drum 001";
+    MpcSave report;
+    save_into_mpc_project(d, map, *once, *once_bank, *twice, *twice_bank, report);
+    CHECK(report.left_out == 0);
+}
+
 // The stock app's names for samples put on pads (FINDINGS, project data folders): its own name, or numbered when a
 // file of that name is there; uppercase extensions listed as ".wav"; a sample no layer uses leaves both lists; RESOLVE
 // for samples not found empties their layers and lists.
@@ -11317,6 +11351,7 @@ int main() {
     mpc_project_save_changes();
     mpc_project_save_new_parts();
     mpc_project_save_sample_names();
+    empty_pads_round_trip();
     bank_sets();
     elektron_sequencing();
     clock_960();

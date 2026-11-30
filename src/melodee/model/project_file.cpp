@@ -1880,8 +1880,12 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
         if (!r.ok) return "damaged section " + name;
     }
     if (!file.ok) return "damaged file";
-    for (unsigned t = 0; t < track_count; ++t) // before parity phase 4 a pad's decay ran from its start, and pads were Poly
-        if (!pad4[t]) for (auto& pad : project->tracks[t].pads) { pad.decay_from_start = true; pad.mono = false; }
+    // Before parity phase 4 a pad's decay ran from its start, and pads were Poly. Pads with a sample only: a file
+    // keeps no others, so a track with none has no PAD4 either, and its empty pads stay at the defaults, as every
+    // empty pad of a track that has one (else they would change at each save, and a save into an MPC project saw
+    // every empty pad changed: shell/mpc_project_save.h).
+    for (unsigned t = 0; t < track_count; ++t)
+        if (!pad4[t]) for (auto& pad : project->tracks[t].pads) if (pad.used()) { pad.decay_from_start = true; pad.mono = false; }
     for (unsigned t = 0; t < track_count; ++t) { // before Cloud was each pad's, a kit had one: when on, its values onto every pad
         auto& tr = project->tracks[t];
         if (tr.engine != EngineKind::Sampler || !tr.params[sampler::Cloud]) continue;
