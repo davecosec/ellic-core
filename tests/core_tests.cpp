@@ -30,6 +30,7 @@
 #include "melodee/engine/sf2.h"
 #include "melodee/engine/dspreset.h"
 #include "melodee/shell/stem_writer.h"
+#include "melodee/shell/xpj_document.h"
 #include "melodee/shell/expansion_install.h"
 #include "melodee/engine/stream_pager.h"
 #include "melodee/shell/sample_cache.h"
@@ -9791,6 +9792,43 @@ void track_names() {
 // Issue 24: slice hits, kit notes played on Chop while Seq Record ran (Event::slice). Each plays a slice of its pad's
 // sample's chop as the chop is now, the kit keeping no pad for it: in the pattern, the file, the sampler, the host's
 // sequencer and its chop table, and laid on free pads for the MPC 3 export (model/slice_hits.h).
+// An MPC project's text kept whole (shell/xpj_document.h): written back byte for byte in the MPC's layout, numbers
+// keeping their text, a number set spelled as the MPC spells one.
+void xpj_document_round_trip() {
+    using namespace melodee::xpj;
+    const std::string text = "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\n\"data\": {\n\"version\": 31,\n"
+                             "\"volume\": 0.7079457640647888,\n\"name\": \"Kit \\\"A\\\" \\\\ 1\\n\",\n\"on\": true,\n"
+                             "\"off\": false,\n\"none\": null,\n\"empty\": {},\n\"list\": [],\n\"items\": [\n{\n"
+                             "\"item.sequenceIndex\": 0,\n\"item.repeats\": 1\n},\n0.20000000298023225\n],\n\"big\": 1e-7\n}\n}";
+    Document d;
+    CHECK(parse(text, d).empty());
+    CHECK(d.header.size() == 5 && d.header[1] == "1.4.0.8" && d.header[4] == "Linux");
+    CHECK(write(d) == text); // byte for byte, a non-shortest spelling (…225) kept as read
+    Value* data = d.root.find("data");
+    CHECK(data && data->find("version")->integer() == 31 && data->find("on")->boolean() && !data->find("off")->boolean(true));
+    CHECK(data->find("name")->text == "Kit \"A\" \\ 1\n");
+    CHECK(data->find("items")->items[0].find("item.repeats")->integer() == 1);
+    CHECK(!data->find("missing") && !data->find("version")->find("x"));
+    // A value set to what it holds keeps its text; a new one is spelled as the MPC spells it.
+    data->find("items")->items[1].set_number(0.20000000298023224);
+    CHECK(write(d) == text);
+    data->find("volume")->set_number(0.5);
+    data->find("version")->set_integer(32);
+    data->find("on")->set_bool(false);
+    data->find("name")->set_string("B\t");
+    const std::string changed = write(d);
+    CHECK(changed.find("\"volume\": 0.5,\n") != std::string::npos && changed.find("\"version\": 32,\n") != std::string::npos);
+    CHECK(changed.find("\"on\": false,\n") != std::string::npos && changed.find("\"name\": \"B\\t\",\n") != std::string::npos);
+    // RapidJSON's spelling: ".0" on whole numbers, plain digits from 1e-6 below 1e21, else an exponent.
+    CHECK(format_double(0) == "0.0" && format_double(-0.0) == "-0.0" && format_double(1) == "1.0");
+    CHECK(format_double(100) == "100.0" && format_double(-2.5) == "-2.5" && format_double(0.001234) == "0.001234");
+    CHECK(format_double(1e-7) == "1e-7" && format_double(1.5e-7) == "1.5e-7" && format_double(1.5e30) == "1.5e30");
+    CHECK(format_double(0.0000012) == "0.0000012" && format_double(1e21) == "1e21" && format_double(1e20) == "100000000000000000000.0");
+    // Trailing NUL bytes are let be; text after the JSON or a broken file is refused.
+    CHECK(parse(text + std::string(3, '\0'), d).empty());
+    CHECK(!parse(text + "x", d).empty() && !parse("ACVS\n{\n\"a\" 1}", d).empty() && !parse("no json", d).empty());
+}
+
 void slice_hit_notes() {
     const uint8_t key = uint8_t(sampler_first_note + 4);
     // Two slices of one pad on one tick are two notes, in slice order; the same slice again replaces it.
@@ -10892,6 +10930,7 @@ void recall_lengths() {
 }
 
 int main() {
+    xpj_document_round_trip();
     bank_sets();
     elektron_sequencing();
     clock_960();
