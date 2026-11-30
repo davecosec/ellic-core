@@ -29,6 +29,11 @@ Value string_value(std::string text) {
     return v;
 }
 
+// Built-in effects renamed in 1.4: Colour Compressor (a new id too) and the Pad FX effect.
+struct Rename { const char* from; const char* to; const char* uid; bool file; };
+constexpr Rename renames[] {{"Colour Compressor", "Color Compressor", "1128484176", true},
+                            {"Pad-Controlled FXs", "Trigger FX", nullptr, false}};
+
 // An envelope time as the stock app stores one: a float n/127.
 double steps_127(int n) { return double(float(n) / 127.0f); }
 
@@ -91,10 +96,7 @@ void stock_changes(Value& data, int64_t from) {
     if (Value* effects = find_path(data, {"mixer", "input", "mixable", "inserts", "effects"}); effects && effects->is_array())
         for (auto& effect : effects->items)
             if (Value* enable = effect.find("enable"); enable && enable->is_bool()) enable->set_bool(false);
-    // Built-in effects renamed in 1.4: Colour Compressor (a new id too) and the Pad FX effect.
-    struct Rename { const char* from; const char* to; const char* uid; bool file; };
-    static const Rename renames[] {{"Colour Compressor", "Color Compressor", "1128484176", true},
-                                   {"Pad-Controlled FXs", "Trigger FX", nullptr, false}};
+    // Built-in effects renamed in 1.4 (renames above).
     auto rename = [](auto& self, Value& v) -> void {
         if (v.is_object()) {
             if (Value* d = v.find("description"); d && d->is_object())
