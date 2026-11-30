@@ -53,6 +53,10 @@ struct MpcProjectMap {
 };
 
 bool is_mpc_project(const std::string& path);
+// An MPC file's text (an .xpj, .xty: gzip, or plain), and text as the gzip the MPC writes. Read and written whole:
+// never on the MIDI or audio thread.
+std::string mpc_file_text(const std::vector<uint8_t>& file);
+std::vector<uint8_t> mpc_file_bytes(const std::string& text);
 
 // Empty on success. A file of 10 MB of JSON takes a while: never on the MIDI or audio thread. `map`, when given, is
 // filled with where each track, pad and pattern came from.

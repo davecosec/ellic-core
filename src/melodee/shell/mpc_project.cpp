@@ -431,6 +431,24 @@ unsigned read_keys(const juce::var& clip, Pattern& pattern) {
 
 } // namespace
 
+std::string mpc_file_text(const std::vector<uint8_t>& file) {
+    if (file.size() > 2 && file[0] == 0x1f && file[1] == 0x8b) {
+        const juce::MemoryBlock text = unpack(file);
+        return std::string(static_cast<const char*>(text.getData()), text.getSize());
+    }
+    return std::string(file.begin(), file.end());
+}
+
+std::vector<uint8_t> mpc_file_bytes(const std::string& text) {
+    juce::MemoryOutputStream packed;
+    {
+        juce::GZIPCompressorOutputStream gzip(packed, 6, juce::GZIPCompressorOutputStream::windowBitsGZIP);
+        gzip.write(text.data(), text.size());
+    }
+    const auto* data = static_cast<const uint8_t*>(packed.getData());
+    return std::vector<uint8_t>(data, data + packed.getDataSize());
+}
+
 bool is_mpc_project(const std::string& path) { return fs::path(path).extension() == ".xpj"; }
 
 std::array<uint32_t, 128> mpc_pad_colours(const std::string& json) {
