@@ -9834,7 +9834,7 @@ void mpc_project_save_new_parts() {
     Value* data = d.root.find("data");
     Value* layer = &data->find("tracks")->items[0].find("program")->find("drum")->find("instruments")->items[1].find("layersv")->items[0];
     CHECK(layer->find("sampleName")->text == "Kick 1" && layer->find("sampleFile")->text == "Kick 1.wav");
-    CHECK(layer->find("sliceInfo")->find("End")->text == "22050");
+    CHECK(layer->find("sliceInfo")->find("End")->text == "22049"); // a whole sample: its last frame
     CHECK(data->find("samples")->items.size() == 1 && data->find("samples")->items[0].find("path")->text == "Kick 1.wav");
     CHECK(map.tracks[0].pad[1].instrument == 1 && map.tracks[0].pad[1].layer == 0);
     // The sequence: between 5 and 0, by key, highest first, a clip for each track; the map follows.
@@ -9937,7 +9937,7 @@ void mpc_project_save_changes() {
                                  ->items[0].find("layersv")->items[0].find("sliceInfo");
         CHECK(slice.find("Start")->text == "700" && slice.find("LoopStart")->text == "0");
     }
-    { // an end moved to the sample's end (0 in the model): the WAV file's length, as the stock app writes it, never 0
+    { // an end moved to the sample's end (0 in the model): the WAV file's last frame, as the stock app writes it, never 0
         auto cut = std::make_unique<Project>(*before);
         cut->tracks[0].pads[0].end = 30000;
         auto whole = std::make_unique<Project>(*cut);
@@ -9951,7 +9951,7 @@ void mpc_project_save_changes() {
                                   known ? std::function<uint32_t(const std::string&)>([](const std::string&) { return 50000u; }) : nullptr);
             const Value& slice = *end_doc.root.find("data")->find("tracks")->items[0].find("program")->find("drum")->find("instruments")
                                      ->items[0].find("layersv")->items[0].find("sliceInfo");
-            CHECK(known ? slice.find("End")->text == "50000" && end_save.left_out == 0  // its length
+            CHECK(known ? slice.find("End")->text == "49999" && end_save.left_out == 0  // its last frame
                         : slice.find("End")->text == "44100" && end_save.left_out == 1); // not known: the file's, counted
         }
     }

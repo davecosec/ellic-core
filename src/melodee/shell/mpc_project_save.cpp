@@ -100,7 +100,7 @@ void put_flag(Value* v, bool on) {
 }
 
 // The pad's fields that the file holds, written where they changed; true when the pad differs in any other way.
-// `sample_end`: the sample's length in the file's frames, for an end at the sample's end (0 in the model); 0 unknown.
+// `sample_end`: the sample's last frame in the file's frames, for an end at the sample's end (0 in the model); 0 unknown.
 bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, const PadSound& b, const PadSound& a, uint32_t sample_end) {
     bool left_out = false;
     Value* synth = instrument.find("synthSection");
@@ -111,7 +111,7 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
     auto frames = [&](uint32_t f) { return double(f) / (m.to_model > 0 ? m.to_model : 1); };
     if (!m.layered && layer) {
         if (a.start != b.start) put(at(slice, {"Start"}), frames(a.start));
-        // The stock app writes the sample's length for an end at the sample's end, never 0 (an End of 0 is no sound).
+        // The stock app writes a whole sample's End as its last frame (its length less one), never 0.
         if (a.end != b.end) {
             if (a.end) put(at(slice, {"End"}), frames(a.end));
             else if (sample_end) put(at(slice, {"End"}), sample_end);
@@ -271,7 +271,8 @@ bool put_sample(Value& data, Value* instruments, unsigned n, MpcProjectMap::Pad&
     put_flag(layer.find("active"), true);
     Value* slice = layer.find("sliceInfo");
     put(at_key(slice, "Start"), pad.start);
-    put(at_key(slice, "End"), pad.end ? double(pad.end) : frames ? double(frames(path)) : 0.0);
+    const uint32_t length = pad.end || !frames ? 0 : frames(path); // a whole sample: its last frame, as the stock app writes it
+    put(at_key(slice, "End"), pad.end ? double(pad.end) : length ? double(length - 1) : 0.0);
     put(at_key(slice, "LoopStart"), pad.loop_start);
     if (Value* samples = data.find("samples"); samples && samples->is_array()) {
         bool listed = false;
@@ -403,8 +404,9 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
             Value& instrument = instruments->items[size_t(pm.instrument)];
             Value* layers = instrument.find("layersv");
             Value* layer = layers && pm.layer >= 0 && size_t(pm.layer) < layers->items.size() ? &layers->items[size_t(pm.layer)] : nullptr;
-            uint32_t sample_end = 0; // an end moved to the sample's end: its WAV file's length
-            if (!a.pads[n].end && was.end && frames) sample_end = frames(after.samples[a.pads[n].sample % sample_slots].path);
+            uint32_t sample_end = 0; // an end moved to the sample's end: its WAV file's last frame
+            if (!a.pads[n].end && was.end && frames)
+                if (const uint32_t length = frames(after.samples[a.pads[n].sample % sample_slots].path)) sample_end = length - 1;
             if (save_pad(instrument, layer, pm, was, a.pads[n], sample_end)) ++report.left_out;
             ++report.pads;
         }
