@@ -211,6 +211,16 @@ bool names_file(const juce::var& layer) {
     return file.isNotEmpty() && !file.endsWithChar('/') && !file.endsWithChar('\\');
 }
 
+// Where sounding_layer() is in the instrument's layers, -1 none.
+int sounding_layer_index(const juce::var& instrument) {
+    if (const auto* layers = instrument["layersv"].getArray())
+        for (int n = 0; n < layers->size(); ++n) {
+            const auto& layer = layers->getReference(n);
+            if (flag(layer, "active", true) && layer["sampleFile"].toString().isNotEmpty()) return n;
+        }
+    return -1;
+}
+
 unsigned sounding_layers(const juce::var& instrument) {
     unsigned count = 0;
     if (const auto* layers = instrument["layersv"].getArray())
@@ -309,7 +319,10 @@ void read_pad(const juce::var& instrument, const juce::var& layer, unsigned slot
     pad.fine = int8_t(std::clamp(integer(instrument, "fineTune") + integer(layer, "fineTune"), -99, 99));
     pad.level = level_of(number(mix, "volume", 0.7079));
     pad.pan = pan_of(number(mix, "pan", 0.5));
-    pad.play = flag(amp["OneShot"], "value0", true) ? PadPlay::OneShot : PadPlay::Gate;
+    // Note On: the instrument's triggerMode 2. The MPC Sample before 1.4 also cleared the envelope's OneShot; 1.4 keeps
+    // OneShot on and sets only triggerMode (3 is a loop, with the layer's loopMode on).
+    const bool note_on = integer(instrument, "triggerMode") == 2 || !flag(amp["OneShot"], "value0", true);
+    pad.play = note_on ? PadPlay::Gate : PadPlay::OneShot;
     pad.reverse = integer(layer, "direction") == 1;
     pad.group = uint8_t(std::clamp(integer(instrument, "whichMuteGroup"), 0, 16));
     pad.mono = flag(instrument, "monophonic");
@@ -500,8 +513,10 @@ std::string mpc_project_keygroup(const std::vector<uint8_t>& file, const std::st
     return program_tree(program, fs::path(path).stem().string() + "_[ProjectData]", out);
 }
 
-std::string import_mpc_project(const std::vector<uint8_t>& file, const std::string& path, Project& project, PatternBank& patterns, MpcImport& report) {
+std::string import_mpc_project(const std::vector<uint8_t>& file, const std::string& path, Project& project, PatternBank& patterns, MpcImport& report,
+                               MpcProjectMap* map) {
     const auto data = read_document(file);
+    if (map) *map = MpcProjectMap {};
     const auto* tracks = data["tracks"].getArray();
     if (!tracks) return "Not an MPC Sample project";
 
@@ -515,14 +530,20 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
     // Sequences by their number (the file's order is not): the ones Melodee has patterns for.
     std::map<unsigned, const juce::var*> sequences;
     if (const auto* list = data["sequences"].getArray())
-        for (const auto& entry : *list) {
+        for (int at = 0; at < list->size(); ++at) {
+            const auto& entry = list->getReference(at);
             unsigned key = unsigned(integer(entry, "key"));
-            if (key < pattern_count) sequences[key] = &entry["value"];
-            else ++report.over_limit;
+            if (key < pattern_count) {
+                sequences[key] = &entry["value"];
+                if (map) map->sequence[key] = int16_t(at);
+            } else {
+                ++report.over_limit;
+            }
         }
 
     // Notes' Sample Slice modifiers: the slice itself (Absolute, as the MPC Sample saves it) or an offset (Relative).
     const bool slices_relative = data["modifierPlaybackProperties"]["Sample Slice"].toString() == "Relative";
+    if (map) map->slices_relative = slices_relative;
 
     Samples samples(project, where.parent_path() / (where.stem().string() + "_[ProjectData]"));
     unsigned used = 0;
@@ -643,6 +664,12 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
         auto& track = project.tracks[index];
         load_sound(track, EngineKind::Sampler, 0);
         track.set_name(name.toRawUTF8());
+        MpcProjectMap::Track* mapped = map ? &map->tracks[index] : nullptr;
+        if (mapped) {
+            mapped->json = int16_t(raw_index);
+            mapped->kit = true;
+            mapped->name = name.toStdString();
+        }
         const auto& mix = program["mixable"];
         track.mix.level = level_of(number(mix, "volume", 0.7079));
         track.mix.pan = pan_of(number(mix, "pan", 0.5));
@@ -663,6 +690,13 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             report.missing += missing;
             read_pad(instrument, layer, unsigned(slot), layered ? 1.0 : samples.to_model(unsigned(slot)), track.pads[size_t(n)], layered);
             track.pads[size_t(n)].colour = track.pads[size_t(n)].kit_colour = colours[size_t(n)];
+            if (mapped) {
+                auto& pad = mapped->pad[size_t(n)];
+                pad.instrument = int16_t(n);
+                pad.layer = int16_t(sounding_layer_index(instrument));
+                pad.to_model = layered ? 1.0 : samples.to_model(unsigned(slot));
+                pad.layered = layered;
+            }
             ++report.pads;
         }
 
@@ -673,6 +707,7 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             auto key = juce::String("value") + juce::String(pad);
             int note = pad_notes[key.toRawUTF8()].isVoid() ? 36 + pad : int(pad_notes[key.toRawUTF8()]);
             if (note >= 0 && note < 128) pad_of_note[size_t(note)] = pad;
+            if (mapped && note >= 0 && note < 128) mapped->note[size_t(pad)] = int16_t(note);
         }
         for (const auto& [n, sequence] : sequences) {
             auto& pattern = patterns.at[index][n];

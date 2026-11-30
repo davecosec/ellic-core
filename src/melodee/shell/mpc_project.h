@@ -29,10 +29,35 @@ struct MpcImport {
     unsigned song_steps = 0, steps_left_out = 0, songs_left_out = 0;
 };
 
+// Where each part of a Melodee project read from an MPC project sits in the file, for writing changes back into it
+// (shell/mpc_project_save.h). Indices into the file's arrays; -1 where the part came from nowhere in it.
+struct MpcProjectMap {
+    static constexpr unsigned pads = 128;
+    struct Pad {
+        int16_t instrument = -1, layer = -1; // data.tracks[json].program.drum.instruments[instrument].layersv[layer]
+        double to_model = 1;                 // the layer's sliceInfo frames times this are the pad's frames
+        bool layered = false;                // more than one layer: Melodee plays it as an instrument, its region its zones'
+    };
+    struct Track {
+        int16_t json = -1;   // data.tracks[json]
+        bool kit = false;    // a Drum track read as a kit: its pads and notes are written back
+        std::string name;    // its clips' key in each sequence's trackClipMaps
+        std::array<Pad, pads> pad {};
+        std::array<int16_t, pads> note; // each pad's note (padNoteMap), -1 none
+        Track() { note.fill(-1); }
+    };
+    std::array<Track, track_count> tracks {};
+    std::array<int16_t, pattern_count> sequence; // the data.sequences entry holding pattern n, -1 none
+    bool slices_relative = false;                // notes' Sample Slice modifiers are offsets (Relative)
+    MpcProjectMap() { sequence.fill(-1); }
+};
+
 bool is_mpc_project(const std::string& path);
 
-// Empty on success. A file of 10 MB of JSON takes a while: never on the MIDI or audio thread.
-std::string import_mpc_project(const std::vector<uint8_t>& file, const std::string& path, Project& project, PatternBank& patterns, MpcImport& report);
+// Empty on success. A file of 10 MB of JSON takes a while: never on the MIDI or audio thread. `map`, when given, is
+// filled with where each track, pad and pattern came from.
+std::string import_mpc_project(const std::vector<uint8_t>& file, const std::string& path, Project& project, PatternBank& patterns, MpcImport& report,
+                               MpcProjectMap* map = nullptr);
 
 // A pad of more than one layer plays them as an instrument named "<project>#<track>.<pad>"
 // (shell/mpc_program.h): the project's such pads, by "<track>.<pad>", their layers as a drum program's tags.
