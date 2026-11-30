@@ -675,7 +675,7 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
         bool wanted = false;
         for (const auto& instrument : *instruments) wanted = wanted || !sounding_layer(instrument).isVoid();
         for (const auto& [n, sequence] : sequences) wanted = wanted || has_notes(clip_of(*sequence, name));
-        if (!wanted) continue;
+        if (!wanted && !map) continue; // read for writing back (a map asked for): every Drum track, the MPC's blank one too
         if (used == track_count) { ++report.over_limit; continue; }
 
         const unsigned index = used++;

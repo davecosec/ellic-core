@@ -3,6 +3,8 @@
 #include "melodee/shell/mpc_project_save.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
 
 namespace melodee {
 
@@ -26,6 +28,39 @@ constexpr const char* note_template =
     "\"modifierActiveState11\": false, \"modifierValue12\": 0.0, \"modifierActiveState12\": false, \"modifierValue13\": 0.0, "
     "\"modifierActiveState13\": false, \"modifierValue14\": 0.0, \"modifierActiveState14\": false, \"modifierValue15\": 0.0, "
     "\"modifierActiveState15\": false, \"EnumCerealisationWrapper(selectedModifierType)\": \"Tuning (coarse)\"}}";
+
+// A sequence and a clip as the MPC Sample 1.4 makes them (its "Sequence 05" with the events left out); key, name,
+// tempo, lengths, time signature and one clip a track are set.
+constexpr const char* sequence_template =
+    "{\"key\": 0, \"value\": {\"version\": 5, \"name\": \"Sequence 01\", \"bpm\": 120.0, \"lengthBars\": 1, \"loopStartBar\": 0, "
+    "\"loopEndBar\": 1, \"loop\": true, \"tempoEnable\": true, \"transposition\": 0, \"smpteStart\": {\"hours\": 0, \"mins\": 0, "
+    "\"secs\": 0, \"frames\": 0, \"subframes\": 0}, \"timeSignatureTrack\": {\"timeSignatures\": [{\"beatsPerBar\": 4, "
+    "\"beatLength\": 960, \"barStart\": 0}]}, \"trackClipMaps\": [[]], \"seqEventList\": {\"length\": 9223372036854775807, "
+    "\"events\": [], \"version\": 2, \"quantisation\": {\"version\": 1, \"pulses\": 0, \"swing\": 0.0, \"strength\": 0.0}, "
+    "\"numFilterTypes\": 30}, \"locators\": {\"version\": 1, \"positions\": [{\"bar\": -1, \"beat\": -1, \"pulse\": -1}, "
+    "{\"bar\": -1, \"beat\": -1, \"pulse\": -1}, {\"bar\": -1, \"beat\": -1, \"pulse\": -1}, {\"bar\": -1, \"beat\": -1, \"pulse\": -1}, "
+    "{\"bar\": -1, \"beat\": -1, \"pulse\": -1}, {\"bar\": -1, \"beat\": -1, \"pulse\": -1}], \"names\": [\"\", \"\", \"\", \"\", \"\", \"\"], "
+    "\"colours\": [0, 0, 0, 0, 0, 0]}, \"lengthPulses\": 3840, \"loopStartPulses\": 0, \"loopEndPulses\": 3840, "
+    "\"autoSelectTrackIndex\": -1}}";
+constexpr const char* clip_template =
+    "{\"key\": \"\", \"value\": {\"version\": 4, \"launchQuantisation\": 1, \"startPulses\": 0, \"endPulses\": 3840, "
+    "\"loopStartPulses\": 0, \"loopEndPulses\": 3840, \"loop\": true, \"legato\": true, \"launch\": 0, \"name\": \"\", \"colour\": 0, "
+    "\"eventList\": {\"length\": 9223372036854775807, \"events\": [], \"version\": 2, \"quantisation\": {\"version\": 1, "
+    "\"pulses\": 0, \"swing\": 0.0, \"strength\": 0.0}, \"numFilterTypes\": 30}, \"midiBankAndProgramNumber\": "
+    "{\"midiBankEnable\": false, \"midiBankMsb\": 0, \"midiBankLsb\": 0, \"midiProgramNumberEnable\": false, \"midiProgramNumber\": 0}, "
+    "\"perClipParameterValues\": {\"perClipParameterValues\": [{\"key\": {\"parameter\": 256, \"instrumentIndex\": 256}, \"value\": 0.0}, "
+    "{\"key\": {\"parameter\": 256, \"instrumentIndex\": 257}, \"value\": 0.0}]}, \"timeSignatureList\": {\"timeSignatures\": "
+    "[{\"beatsPerBar\": 4, \"beatLength\": 960, \"barStart\": 0}]}}}";
+// A sample in the project's list, as the MPC writes one.
+constexpr const char* sample_template =
+    "{\"version\": 1, \"name\": \"\", \"path\": \"\", \"loadImpl\": 1, \"metadata\": {\"tempo\": 120.0, \"rootNote\": 60, "
+    "\"tune\": 0.0, \"key\": \"C Major\"}}";
+
+Value parsed(const char* text) {
+    xpj::Document d;
+    xpj::parse(text, d);
+    return d.root;
+}
 
 // Melodee's 0..127 level (100 is 0 dB) as an MPC Volume: the inverse of mpc_level() (engine/keygroup.cpp).
 double volume_of(unsigned level) {
@@ -52,6 +87,7 @@ Value* at(Value* v, std::initializer_list<const char*> keys) {
     for (const char* key : keys) v = v ? v->find(key) : nullptr;
     return v;
 }
+Value* at_key(Value* v, const char* key) { return v ? v->find(key) : nullptr; }
 
 // A number set as the file holds it there: whole where it was whole.
 void put(Value* v, double value) {
@@ -199,10 +235,126 @@ bool save_notes(Value& clip, const MpcProjectMap::Track& m, const Pattern& befor
     return all;
 }
 
+bool is_wav(const std::string& path) {
+    if (path.size() < 4) return false;
+    std::string tail = path.substr(path.size() - 4);
+    for (auto& c : tail) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return tail == ".wav";
+}
+
+// A WAV file put on pad `n`: its layer (the pad's sounding one, else the first) names it, its slice is the pad's
+// region, the project's samples list has it. False when it cannot be (not a WAV file, no such pad).
+bool put_sample(Value& data, Value* instruments, unsigned n, MpcProjectMap::Pad& pm, const Project& after, const PadSound& pad,
+                const std::function<uint32_t(const std::string&)>& frames, MpcSave& report) {
+    if (pad.sample >= sample_slots) return false;
+    const std::string path = after.samples[pad.sample].path;
+    if (path.empty() || !is_wav(path) || !instruments || n >= instruments->items.size()) return false;
+    Value& instrument = instruments->items[n];
+    Value* layers = instrument.find("layersv");
+    if (!layers || layers->items.empty()) return false;
+    const unsigned at = pm.layer >= 0 && size_t(pm.layer) < layers->items.size() ? unsigned(pm.layer) : 0;
+    Value& layer = layers->items[at];
+    const std::filesystem::path file(path);
+    const std::string name = file.filename().string(), stem = file.stem().string();
+    if (Value* v = layer.find("sampleName")) v->set_string(stem);
+    if (Value* v = layer.find("sampleFile")) v->set_string(name);
+    put_flag(layer.find("active"), true);
+    Value* slice = layer.find("sliceInfo");
+    put(at_key(slice, "Start"), pad.start);
+    put(at_key(slice, "End"), pad.end ? double(pad.end) : frames ? double(frames(path)) : 0.0);
+    put(at_key(slice, "LoopStart"), pad.loop_start);
+    if (Value* samples = data.find("samples"); samples && samples->is_array()) {
+        bool listed = false;
+        for (const auto& entry : samples->items) {
+            const Value* p = entry.find("path");
+            listed = listed || (p && p->text == name);
+        }
+        if (!listed) {
+            Value entry = parsed(sample_template);
+            entry.find("name")->set_string(stem);
+            entry.find("path")->set_string(name);
+            if (pad.own_tempo) entry.find("metadata")->find("tempo")->set_number(pad.own_tempo / 10.0);
+            samples->items.push_back(std::move(entry));
+        }
+    }
+    report.copy.push_back(path);
+    pm.instrument = int16_t(n);
+    pm.layer = int16_t(at);
+    pm.to_model = 1;
+    pm.layered = false;
+    return true;
+}
+
+// Pattern `p` as a sequence of the MPC's shape, a clip for each of the file's tracks, put in the file's order (by key,
+// highest first). Its place in data.sequences, -1 when the file has no list for it.
+int add_sequence(Value& data, unsigned p, uint32_t length, const Project& after) {
+    Value* sequences = data.find("sequences");
+    Value* tracks = data.find("tracks");
+    if (!sequences || !sequences->is_array() || !tracks) return -1;
+    Value s = parsed(sequence_template);
+    Value* v = s.find("value");
+    const double pulses = double(length) * mpc_ticks;
+    const unsigned bar = std::max(1u, after.bar_ticks() * mpc_ticks);
+    const TimeSignature ts = after.time_signature();
+    put(s.find("key"), p);
+    char name[24];
+    std::snprintf(name, sizeof(name), "Sequence %02u", p + 1);
+    v->find("name")->set_string(name);
+    v->find("bpm")->set_number((after.pattern_tempo[p] ? after.pattern_tempo[p] : after.tempo) / 10.0);
+    put(v->find("lengthBars"), std::max(1.0, std::round(pulses / bar)));
+    put(v->find("loopEndBar"), std::max(1.0, std::round(pulses / bar)));
+    put(v->find("lengthPulses"), pulses);
+    put(v->find("loopEndPulses"), pulses);
+    auto signature = [&](Value* list) {
+        if (!list || list->items.empty()) return;
+        put(list->items[0].find("beatsPerBar"), ts.beats);
+        put(list->items[0].find("beatLength"), 3840.0 / ts.unit);
+    };
+    signature(at(v, {"timeSignatureTrack", "timeSignatures"}));
+    Value& clips = v->find("trackClipMaps")->items[0];
+    for (const auto& track : tracks->items) {
+        const Value* track_name = track.find("name");
+        if (!track_name || !track_name->is_string()) continue;
+        Value clip = parsed(clip_template);
+        clip.find("key")->set_string(track_name->text);
+        Value* c = clip.find("value");
+        c->find("name")->set_string(track_name->text);
+        put(c->find("endPulses"), pulses);
+        put(c->find("loopEndPulses"), pulses);
+        const Value* type = at(const_cast<Value*>(&track), {"program", "type"});
+        if (type && type->integer() == 0) { // a Drum track's clip: a sixteenth and half swing, as the MPC makes it
+            put(at(c, {"eventList", "quantisation", "pulses"}), 240);
+            at(c, {"eventList", "quantisation", "swing"})->set_number(0.5);
+        }
+        signature(at(c, {"timeSignatureList", "timeSignatures"}));
+        clips.items.push_back(std::move(clip));
+    }
+    size_t place = 0;
+    while (place < sequences->items.size()) {
+        const Value* key = sequences->items[place].find("key");
+        if (key && key->integer() < int64_t(p)) break;
+        ++place;
+    }
+    sequences->items.insert(sequences->items.begin() + std::ptrdiff_t(place), std::move(s));
+    return int(place);
+}
+
+// Each pattern's place in data.sequences again, by key (a sequence put in moves the ones after it).
+void map_sequences(Value& data, MpcProjectMap& map) {
+    map.sequence.fill(-1);
+    Value* sequences = data.find("sequences");
+    if (!sequences) return;
+    for (size_t n = 0; n < sequences->items.size(); ++n) {
+        const Value* key = sequences->items[n].find("key");
+        if (key && key->integer() >= 0 && key->integer() < int64_t(pattern_count)) map.sequence[size_t(key->integer())] = int16_t(n);
+    }
+}
+
 } // namespace
 
-void save_into_mpc_project(xpj::Document& document, const MpcProjectMap& map, const Project& before, const PatternBank& before_patterns,
-                           const Project& after, const PatternBank& after_patterns, MpcSave& report) {
+void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Project& before, const PatternBank& before_patterns,
+                           const Project& after, const PatternBank& after_patterns, MpcSave& report,
+                           const std::function<uint32_t(const std::string&)>& frames) {
     Value* data = document.root.find("data");
     Value* tracks = data ? data->find("tracks") : nullptr;
     Value* sequences = data ? data->find("sequences") : nullptr;
@@ -210,7 +362,7 @@ void save_into_mpc_project(xpj::Document& document, const MpcProjectMap& map, co
     const uint32_t bar_pulses = after.bar_ticks() * mpc_ticks;
 
     for (unsigned t = 0; t < track_count; ++t) {
-        const auto& m = map.tracks[t];
+        auto& m = map.tracks[t];
         const Track& b = before.tracks[t];
         const Track& a = after.tracks[t];
         if (!m.kit || m.json < 0 || size_t(m.json) >= tracks->items.size()) {
@@ -230,20 +382,32 @@ void save_into_mpc_project(xpj::Document& document, const MpcProjectMap& map, co
         Value* instruments = at(program, {"drum", "instruments"});
         for (unsigned n = 0; n < std::min<unsigned>(MpcProjectMap::pads, sampler_pads); ++n) {
             if (same_pad(a.pads[n], b.pads[n])) continue;
-            const auto& pm = m.pad[n];
+            auto& pm = m.pad[n];
+            PadSound was = b.pads[n];
+            if (a.pads[n].sample != b.pads[n].sample) { // a WAV file put on the pad: its layer and slice name it
+                if (!put_sample(*data, instruments, n, pm, after, a.pads[n], frames, report)) { ++report.left_out; continue; }
+                was.sample = a.pads[n].sample;
+                was.start = a.pads[n].start; was.end = a.pads[n].end; was.loop_start = a.pads[n].loop_start;
+            }
             if (pm.instrument < 0 || !instruments || size_t(pm.instrument) >= instruments->items.size()) { ++report.left_out; continue; }
             Value& instrument = instruments->items[size_t(pm.instrument)];
             Value* layers = instrument.find("layersv");
             Value* layer = layers && pm.layer >= 0 && size_t(pm.layer) < layers->items.size() ? &layers->items[size_t(pm.layer)] : nullptr;
-            if (save_pad(instrument, layer, pm, b.pads[n], a.pads[n])) ++report.left_out;
+            if (save_pad(instrument, layer, pm, was, a.pads[n])) ++report.left_out;
             ++report.pads;
         }
         for (unsigned p = 0; p < pattern_count; ++p) {
             const Pattern& pb = before_patterns.at[t][p];
             const Pattern& pa = after_patterns.at[t][p];
             if (pa.length == pb.length && pa.events == pb.events) continue;
-            const int s = map.sequence[p];
-            if (s < 0 || !sequences || size_t(s) >= sequences->items.size()) { ++report.left_out; continue; }
+            int s = map.sequence[p];
+            if (s < 0 && !pa.events.empty()) { // a pattern the file has no sequence for yet: one in the MPC's shape
+                if (add_sequence(*data, p, pa.length, after) < 0) { ++report.left_out; continue; }
+                map_sequences(*data, map);
+                s = map.sequence[p];
+                ++report.sequences;
+            }
+            if (s < 0 || !sequences || size_t(s) >= sequences->items.size()) { if (!pa.events.empty()) ++report.left_out; continue; }
             Value* sequence = sequences->items[size_t(s)].find("value");
             if (!sequence) { ++report.left_out; continue; }
             if (pa.length != pb.length) {

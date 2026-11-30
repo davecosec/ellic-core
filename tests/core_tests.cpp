@@ -9797,6 +9797,61 @@ void track_names() {
 // keeping their text, a number set spelled as the MPC spells one.
 // A project read from an MPC Sample project written back into its own text (shell/mpc_project_save.h): what changed,
 // where it came from; muted notes, notes of pads with no note and everything untouched stay as the file had them.
+// A new project (the MPC's blank): a WAV file put on an empty pad and notes in a pattern with no sequence yet are
+// written in the MPC's own shape (shell/mpc_project_save.h).
+void mpc_project_save_new_parts() {
+    using namespace melodee::xpj;
+    const std::string text =
+        "ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n"
+        "{\"data\": {\"masterTempo\": 128.0, \"samples\": [], \"tracks\": ["
+        "{\"name\": \"Drum 001\", \"program\": {\"type\": 0, \"drum\": {\"instruments\": [{\"triggerMode\": 0, \"layersv\": ["
+        "{\"active\": true, \"sampleName\": \"\", \"sampleFile\": \"\", \"sliceInfo\": {\"Start\": 0, \"End\": 0, \"LoopStart\": 0}}]},"
+        "{\"triggerMode\": 0, \"layersv\": [{\"active\": true, \"sampleName\": \"\", \"sampleFile\": \"\", \"sliceInfo\": {\"Start\": 0, \"End\": 0, \"LoopStart\": 0}}]}]}}},"
+        "{\"name\": \"Submix 1\", \"program\": {\"type\": 8}}],"
+        "\"sequences\": [{\"key\": 5, \"value\": {\"name\": \"Sequence 06\"}}, {\"key\": 0, \"value\": {\"name\": \"Sequence 01\"}}]}}";
+    Document d;
+    CHECK(parse(text, d).empty());
+    auto before = std::make_unique<Project>();
+    auto patterns = std::make_unique<PatternBank>();
+    before->tempo = 1280;
+    before->tracks[0].engine = EngineKind::Sampler;
+    MpcProjectMap map;
+    map.tracks[0].json = 0; map.tracks[0].kit = true; map.tracks[0].name = "Drum 001";
+    map.tracks[0].note[1] = 36;
+    map.sequence[5] = 0; map.sequence[0] = 1;
+    auto after = std::make_unique<Project>(*before);
+    auto after_patterns = std::make_unique<PatternBank>(*patterns);
+    std::snprintf(after->samples.edit(3).path, sizeof(SampleRef::path), "%s", "/media/card/Samples/Kick 1.wav");
+    after->tracks[0].pads[1].sample = 3;
+    Event e;
+    e.tick = 960; e.length = 240; e.key = uint8_t(sampler_first_note + 1); e.velocity = 127;
+    after_patterns->at[0][2].events.push_back(e);
+    after_patterns->at[0][2].length = 7680;
+    MpcSave report;
+    save_into_mpc_project(d, map, *before, *patterns, *after, *after_patterns, report, [](const std::string&) { return 22050u; });
+    CHECK(report.left_out == 0 && report.sequences == 1 && report.copy.size() == 1 && report.copy[0] == "/media/card/Samples/Kick 1.wav");
+    Value* data = d.root.find("data");
+    Value* layer = &data->find("tracks")->items[0].find("program")->find("drum")->find("instruments")->items[1].find("layersv")->items[0];
+    CHECK(layer->find("sampleName")->text == "Kick 1" && layer->find("sampleFile")->text == "Kick 1.wav");
+    CHECK(layer->find("sliceInfo")->find("End")->text == "22050");
+    CHECK(data->find("samples")->items.size() == 1 && data->find("samples")->items[0].find("path")->text == "Kick 1.wav");
+    CHECK(map.tracks[0].pad[1].instrument == 1 && map.tracks[0].pad[1].layer == 0);
+    // The sequence: between 5 and 0, by key, highest first, a clip for each track; the map follows.
+    const auto& sequences = data->find("sequences")->items;
+    CHECK(sequences.size() == 3 && sequences[1].find("key")->text == "2" && map.sequence[2] == 1 && map.sequence[0] == 2);
+    const Value* v = sequences[1].find("value");
+    CHECK(v->find("name")->text == "Sequence 03" && v->find("bpm")->text == "128.0" && v->find("lengthBars")->text == "2");
+    CHECK(v->find("lengthPulses")->text == "7680");
+    const auto& clips = v->find("trackClipMaps")->items[0].items;
+    CHECK(clips.size() == 2 && clips[0].find("key")->text == "Drum 001" && clips[1].find("key")->text == "Submix 1");
+    CHECK(clips[0].find("value")->find("eventList")->find("quantisation")->find("pulses")->text == "240");
+    const auto& events = clips[0].find("value")->find("eventList")->find("events")->items;
+    CHECK(events.size() == 1 && events[0].find("time")->text == "960" && events[0].find("note")->find("note")->text == "36");
+    const std::string written = write(d);
+    Document again;
+    CHECK(parse(written, again).empty() && write(again) == written);
+}
+
 void mpc_project_save_changes() {
     using namespace melodee::xpj;
     const std::string text =
@@ -11021,6 +11076,7 @@ void recall_lengths() {
 int main() {
     xpj_document_round_trip();
     mpc_project_save_changes();
+    mpc_project_save_new_parts();
     bank_sets();
     elektron_sequencing();
     clock_960();
