@@ -1370,7 +1370,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             for (uint32_t k = 0; k < count && r.ok; ++k) {
                 uint32_t place = r.u32();
                 unsigned cut = r.u8();
-                if (r.ok && place < pattern.events.size()) pattern.events[place].cutoff = uint8_t(std::min(cut, 101u));
+                if (r.ok && place < pattern.events.size()) pattern.events[place].cutoff = uint8_t(std::min(cut, unsigned(stock_level_cutoff_base + 16))); // the stock app's levels past 101
             }
         } else if (name == "SLCE") { // issue 24: slice hits played on Chop; without it each plays its pad's region
             unsigned t = r.u8(), p = r.u8();

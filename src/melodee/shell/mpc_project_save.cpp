@@ -388,6 +388,14 @@ bool put_sample(Value& data, Value* program, Value* instruments, unsigned n, Mpc
     const uint32_t length = pad.end || !frames ? 0 : frames(path); // a whole sample: its last frame, as the stock app writes it
     put(at_key(slice, "End"), pad.end ? double(pad.end) : length ? double(length - 1) : 0.0);
     put(at_key(slice, "LoopStart"), pad.loop_point()); // under Loop Lock the Start, as the stock app writes a pad's new sample
+    // A sample loaded from outside the project (not a file of a "<name>_[ProjectData]" folder, as an edit's new file
+    // is): its layer's loop crossfade as the stock app holds a loaded one (1.4.0.8: -1 from 0, xpj_upgrade.h
+    // stock_crossfades); an edit's file keeps the layer's.
+    const std::string folder = std::filesystem::path(path).parent_path().filename().string();
+    const std::string own = "_[ProjectData]";
+    if (Value* fade = at_key(slice, "LoopCrossfadeLength");
+        fade && (folder.size() < own.size() || folder.compare(folder.size() - own.size(), own.size(), own) != 0))
+        fade->set_integer(pad.start == 0 && pad.loop_point() == 0 ? -1 : 0);
     // loadImpl: 1 for a sample longer than 2.0 s, which the stock app streams from the card (all 127 of its own temp
     // project's samples by their WAV files' lengths), else 0.
     const double duration = seconds ? seconds(path) : frames ? frames(path) / 44100.0 : 3;

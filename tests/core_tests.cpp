@@ -10552,6 +10552,13 @@ void stock_levels_and_chops() {
         CHECK(load_project(save_project(*p, *bank), *back, *back_bank).empty());
         const auto& pad = back->tracks[1].pads[4];
         CHECK(pad.stock_chop == 2 && pad.stock_regions == 8 && pad.stock_threshold == 30 && back->tracks[1].pads[5].stock_chop == PadSound::no_stock_chop);
+        // A 16 Levels Filter note at the stock app's level (past Melodee's 101) kept as it is.
+        Event e; e.key = uint8_t(sampler_first_note + 4); e.cutoff = uint8_t(stock_level_cutoff_base + 16);
+        bank->at[1][0].length = 3840; bank->at[1][0].add(e);
+        e.tick = 240; e.cutoff = 101; bank->at[1][0].add(e);
+        CHECK(load_project(save_project(*p, *bank), *back, *back_bank).empty());
+        CHECK(back_bank->at[1][0].events.size() == 2 && back_bank->at[1][0].events[0].cutoff == stock_level_cutoff_base + 16
+              && back_bank->at[1][0].events[1].cutoff == 101);
     }
 
     // A load: loop crossfades as the stock app holds them, the samples list in its order.
@@ -10627,6 +10634,7 @@ void stock_levels_and_chops() {
     const Value& ins = *w.root.find("data")->find("tracks")->items[0].find("program")->find("drum")->find("instruments");
     const Value& a02 = ins.items[1];
     CHECK(a02.find("layersv")->items[0].find("sampleFile")->text == "PT Land.wav" && a02.find("mixable")->find("volume")->text == "0.5");
+    CHECK(a02.find("layersv")->items[0].find("sliceInfo")->find("LoopCrossfadeLength")->text == "-1"); // loaded from the card
     CHECK(a02.find("synthSection")->find("filterData")->find("value0")->find("filterType")->text == "3"); // the instrument's, kept
     CHECK(a02.find("synthSection")->find("ampEnvelope")->find("Attack")->find("value0")->text == "0.007874015718698502");
     CHECK(a02.find("synthSection")->find("filterEnvelope")->find("Decay")->find("value0")->text == "0.04724409431219101");
