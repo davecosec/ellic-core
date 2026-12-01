@@ -11933,6 +11933,17 @@ void flex_beat_state() {
     CHECK(mpc_state_xml(write_flex_beat_state(state, 100, true, false, 1)).find("name=\"Pad\" value=\"0.0625\"") != std::string::npos);
     CHECK(mpc_state_xml(write_flex_beat_state(state, 100, true, false, 0)).find("name=\"Pad\" value=\"0.009999999776482582\"") != std::string::npos);
     CHECK(write_flex_beat_state("12.notastate", 50, true, true, 2).empty());
+    // The pad picked last goes through a project file (FLXP) only when set: a SAVE compares the file's two reads.
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    const auto plain = save_project(*project, *bank);
+    project->flex.pad = 16;
+    const auto picked = save_project(*project, *bank);
+    CHECK(picked.size() > plain.size());
+    auto back = std::make_unique<Project>();
+    auto back_bank = std::make_unique<PatternBank>();
+    CHECK(load_project(picked, *back, *back_bank).empty() && back->flex.pad == 16);
+    CHECK(load_project(plain, *back, *back_bank).empty() && back->flex.pad == 0);
 }
 
 int main() {

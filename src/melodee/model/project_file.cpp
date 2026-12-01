@@ -764,6 +764,13 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
             if (tr.pads[n].used() && std::abs(int(tr.pads[n].fine)) > 50) { w.u8(n); w.i16(tr.pads[n].fine); }
         w.end(at);
     }
+    // The Flex Beat pad picked last (FlexSettings::pad, sample-purist's Purist: the .xpj's Flex Beat Player keeps it).
+    // Melodee sets none, so its files have no FLXP; older builds skip it.
+    if (project.flex.pad) {
+        at = w.begin("FLXP");
+        w.u8(project.flex.pad);
+        w.end(at);
+    }
     // Instruments' zones trimmed (round 3 "instrument C"): pad, slot, zone, cents, tenths of a dB. ZTRM names the slot
     // in a byte; the trims of an instrument in a slot past legacy_sample_slots go in ZTRX, the slot in two.
     for (unsigned t = 0; t < track_count; ++t)
@@ -1171,6 +1178,9 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 const int fine = r.i16();
                 if (r.ok) project->tracks[t].pads[n % sampler_pads].fine = int8_t(std::clamp(fine, -99, 99));
             }
+        } else if (name == "FLXP") { // the Flex Beat pad picked last (sample-purist's Purist); without it none
+            const unsigned pad = r.u8();
+            if (r.ok) project->flex.pad = uint8_t(pad <= 16 ? pad : 0);
         } else if (name == "STPS") { // the stock app's steps (sample-purist's Purist); without it none
             unsigned t = r.u8();
             if (t >= track_count) continue;
