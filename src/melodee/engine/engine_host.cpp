@@ -164,6 +164,23 @@ void EngineHost::play_parked(int32_t* out, unsigned frames, float* stems) {
 }
 
 // Everything of a project but its patterns (Reload swaps those in by pointer).
+void EngineHost::use_stock_pads() {
+    stock_pads = true;
+    for (float rate : {44100.0f, 48000.0f, 96000.0f, dsp::sample_rate()}) stock::filter_tables(rate); // made here, not on the audio thread
+    for (auto& slot : slots) {
+        slot.sampler.set_stock(true);
+        slot.stock_knob_io = std::make_unique<Slot::StockKnobBuffer>();
+    }
+    stock_knob_setup();
+}
+
+// The kits' Knob FX LP Filter as the project has it, at the device's rate now, its states cleared.
+void EngineHost::stock_knob_setup() {
+    stock_knob_rate = dsp::sample_rate();
+    for (auto& slot : slots) // none: its pads pass through as they are (FilterKind::Off)
+        slot.stock_knob.start(stock_knob.on ? stock::FilterKind::Lp4 : stock::FilterKind::Off, stock_knob.freq, stock_knob.res, stock_knob_rate);
+}
+
 void EngineHost::load_state(const Project& project, bool keep_loops) {
     for (unsigned n = track_count; n < mix_chain_count; ++n) { // the buses, master, loops, submixes; each track's in load_track()
         const auto& chain = project.chain(n);
@@ -212,6 +229,8 @@ void EngineHost::load_state(const Project& project, bool keep_loops) {
     mpc_params = project.pad_fx_params;
     flex_mode = project.flex.mode; flex_mix = project.flex.mix; flex_quantize = project.flex.quantize;
     if (stock_flex) { stock_flex->set_loop(flex_mode); stock_flex->set_mix(flex_mix); stock_flex->set_quantize(flex_quantize); }
+    stock_knob = project.stock_knob;
+    if (stock_pads) stock_knob_setup();
     song = project.song;
     global_tempo = project.tempo; swing = project.swing;
     seq_tempo = project.seq_tempo; pattern_tempo = project.pattern_tempo;
@@ -1488,6 +1507,7 @@ void EngineHost::render_engine(unsigned t, Slot& slot, unsigned at, unsigned fra
         for (unsigned b = 0; b < bus_count; ++b) slot.sampler.set_send_out(b, slot.pad_sends->l[b] + at, slot.pad_sends->r[b] + at);
         slot.sampler.set_stem_out(pad_stem_ring ? pad_stem_ring->pad_rows(t) : nullptr, pad_stem_rows.get(), block, at);
         for (unsigned n = 0; n < sub_count; ++n) slot.sampler.set_sub_out(n, slot.pad_subs->l[n] + at, slot.pad_subs->r[n] + at);
+        if (slot.stock_knob_io) slot.sampler.set_stock_knob_out(slot.stock_knob_io->l + at, slot.stock_knob_io->r + at);
     }
     if (slot.engine->stereo()) slot.engine->render_stereo(slot.left + at, slot.right + at, frames);
     else slot.engine->render(slot.buffer + at, frames);
@@ -1533,7 +1553,10 @@ void EngineHost::cancel_off(Slot& slot, int key) {
 void EngineHost::run_offs(Slot& slot, unsigned frames) {
     for (auto& off : slot.offs) {
         if (off.key < 0) continue;
-        off.samples -= int32_t(frames);
+        // Melodee lets go at the run the end falls in; the stock app (use_stock_pads()) on its frame (a run starts on
+        // each tick, so on the tick a note ends).
+        if (stock_pads && off.samples > 0) { off.samples -= int32_t(frames); continue; }
+        if (!stock_pads) off.samples -= int32_t(frames);
         if (off.samples <= 0) {
             engine_note_off(slot, off.key);
             if (off.key == slot.held.key) slot.held = {}; // nothing took it over
@@ -3100,7 +3123,7 @@ void EngineHost::play_event(unsigned t, Slot& slot, const Pattern& pattern, size
     unsigned hits = e.hits();
     bool legato = hits == 1 && (e.flags & (step_slide | step_tie));
     double each = double(e.length) / hits;
-    double ticks = each - std::min<double>(pattern.q(), each) * 0.1;
+    double ticks = each - (stock_pads ? 0.0 : std::min<double>(pattern.q(), each) * 0.1); // the stock app holds it for its length
     if (legato) {
         size_t next = n + 1;
         while (next < events.size() && events[next].tick == at) ++next;
@@ -3395,6 +3418,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
 #endif
     }
     blocks_seen.fetch_add(1, std::memory_order_relaxed);
+    if (stock_pads && stock_knob_rate != dsp::sample_rate()) stock_knob_setup(); // a new rate (its tables made in use_stock_pads())
     // Whether a monitor wanted USB-C in this block (direct monitoring plays it then), however the block ends.
     usb_wanted = false; usb_want_l = usb_want_r = 0;
     struct HeardUsb {
@@ -3567,6 +3591,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
                 const unsigned t = unsigned(&slot - slots.data());
                 slot.sampler.set_stem_out(pad_stem_ring ? pad_stem_ring->pad_rows(t) : nullptr, pad_stem_rows.get(), block, done);
                 for (unsigned n = 0; n < sub_count; ++n) slot.sampler.set_sub_out(n, slot.pad_subs->l[n] + done, slot.pad_subs->r[n] + done);
+                if (slot.stock_knob_io) slot.sampler.set_stock_knob_out(slot.stock_knob_io->l + done, slot.stock_knob_io->r + done);
             }
         }
         cuts[cut_count++] = uint16_t(done); // a run starts here (at most one a frame)
@@ -3682,6 +3707,15 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         if (slot.print_fed && !post) { // as the engine would have played (the print has a mono engine on both sides)
             const float u = slot.engine->stereo() ? 1.0f : pan_centre;
             for (unsigned f = 0; f < frames; ++f) { slot.left[f] += slot.print_l[f] * u; slot.right[f] += slot.print_r[f] * u; }
+        }
+        if (slot.stock_knob_io && slot.engine == &slot.sampler) { // the stock app's Knob FX insert: its pads, filtered, join the kit
+            auto& io = *slot.stock_knob_io;
+            for (unsigned f = 0; f < frames; ++f) {
+                float l = io.l[f], r = io.r[f];
+                slot.stock_knob.process(l, r);
+                slot.left[f] += l; slot.right[f] += r;
+            }
+            std::fill(io.l, io.l + frames, 0.0f); std::fill(io.r, io.r + frames, 0.0f);
         }
         if (!(asleep && post)) run_chain(t, slot.left, slot.right, frames);
         if (frozen && !asleep && post) peak_of();

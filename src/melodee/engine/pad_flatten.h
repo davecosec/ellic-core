@@ -130,7 +130,8 @@ inline PadSound stock_flattened_pad(const PadSound& was, uint16_t slot) {
     s.pitch = 0; s.fine = 0;
     s.level = 100; s.pan = 0;
     s.steps[size_t(StockValue::Volume)] = no_step; // 0 dB: the stock app's 0.7079, between its hundredths
-    s.filter = PadFilter::Classic;
+    s.filter = PadFilter::Classic; s.stock_hp1 = false;
+    s.stock_direct = true; // past Knob FX's insert (destination 2), which the render holds
     set_stock_step(s, StockValue::Cutoff, 127);
     set_stock_step(s, StockValue::Attack, 0);
     set_stock_step(s, StockValue::FAttack, 0);

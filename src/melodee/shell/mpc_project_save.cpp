@@ -189,6 +189,7 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
     if (a.decay_from_start != b.decay_from_start) put_flag(at(amp, {"DecayFromEnd", "value0"}), !a.decay_from_start);
     value(StockValue::VelSense, at(synth, {"velocitySensitivity"}));
     if (a.filter != b.filter) put(at(filter, {"filterType"}), filter_code(a.filter));
+    if (a.stock_direct != b.stock_direct) put(at(&instrument, {"mixable", "audioRoute", "destination"}), a.stock_direct ? 2 : 1);
     value(StockValue::Cutoff, at(filter, {"filterCutoff"}));
     value(StockValue::Resonance, at(filter, {"filterResonance"}));
     value(StockValue::FAmount, at(filter, {"filterEnvelopeAmount"}));

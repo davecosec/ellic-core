@@ -21,6 +21,10 @@ std::string mpc_state_xml(const std::string& state);
 // The state with its XML text replaced (the length before it set to match); "" when it holds none.
 std::string mpc_state_with_xml(const std::string& state, const std::string& xml);
 
+// A parameter of an insert that keeps its values as a list rather than XML (the stock app's Knob FX effects, such as
+// "LP Filter": its name's length as 8 bytes, the name, the value as a float, each in turn). False when it has none.
+bool mpc_state_float(const std::string& state, const std::string& name, float& value);
+
 // The stock app's Flex Beat (Shift + Pad FX) as its insert "Flex Beat Player" keeps it (sample-purist
 // reference/session-1/FINDINGS.md, "Flex Beat"): parameters Dry/Wet (K3's Mix, a float of the percentage), Pad (the pad
 // picked last: n / 16; 0.03125 once a One Shot has played; 0.01 in a project where none was ever picked) and Quantize

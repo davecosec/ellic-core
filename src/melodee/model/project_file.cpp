@@ -766,6 +766,29 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         }
         w.end(at);
     }
+    // Kit pads' stock app values Melodee has no place for (sample-purist's Purist): the one-pole high pass
+    // (PadSound::stock_hp1, bit 0) and a route past Knob FX (stock_direct, bit 1); track, then pad and its bits.
+    // Melodee sets none, so its files have no PSTK; older builds skip it.
+    for (unsigned t = 0; t < track_count; ++t) {
+        const auto& tr = project.tracks[t];
+        auto bits = [](const PadSound& p) { return unsigned(p.stock_hp1) | unsigned(p.stock_direct) << 1; };
+        unsigned count = 0;
+        for (const auto& pad : tr.pads) count += pad.used() && bits(pad);
+        if (!count) continue;
+        at = w.begin("PSTK");
+        w.u8(t); w.u8(count);
+        for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && bits(tr.pads[n])) { w.u8(n); w.u8(bits(tr.pads[n])); }
+        w.end(at);
+    }
+    // The stock app's Knob FX insert (Project::stock_knob, sample-purist's Purist): Freq and Res, a float's bits each.
+    // Melodee sets none, so its files have no SKNB; older builds skip it.
+    if (project.stock_knob.on) {
+        at = w.begin("SKNB");
+        uint32_t bits[2];
+        std::memcpy(&bits[0], &project.stock_knob.freq, 4); std::memcpy(&bits[1], &project.stock_knob.res, 4);
+        w.u32(bits[0]); w.u32(bits[1]);
+        w.end(at);
+    }
     // Kit pads' Fine Tune past Melodee's ±50 cents (an MPC project's, the stock app's to ±90): track, then pad and cents.
     // Older builds skip it and hold ±50, as every older file does.
     for (unsigned t = 0; t < track_count; ++t) {
@@ -1196,6 +1219,21 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
         } else if (name == "FLXP") { // the Flex Beat pad picked last (sample-purist's Purist); without it none
             const unsigned pad = r.u8();
             if (r.ok) project->flex.pad = uint8_t(pad <= 16 ? pad : 0);
+        } else if (name == "PSTK") { // kit pads' stock app values (sample-purist's Purist); without it none
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            const unsigned count = r.u8();
+            for (unsigned k = 0; k < count && r.ok; ++k) {
+                const unsigned n = r.u8(), bits = r.u8();
+                if (!r.ok) break;
+                auto& pad = project->tracks[t].pads[n % sampler_pads];
+                pad.stock_hp1 = bits & 1; pad.stock_direct = (bits >> 1) & 1;
+            }
+        } else if (name == "SKNB") { // the stock app's Knob FX insert (sample-purist's Purist); without it none
+            const uint32_t bits[2] {r.u32(), r.u32()};
+            float freq = 1, res = 0;
+            std::memcpy(&freq, &bits[0], 4); std::memcpy(&res, &bits[1], 4);
+            if (r.ok && freq >= 0 && freq <= 1 && res >= 0 && res <= 1) project->stock_knob = {true, freq, res};
         } else if (name == "PCHP") { // the stock app's chop of the pads (sample-purist's Purist); without it none
             unsigned t = r.u8();
             if (t >= track_count) continue;

@@ -472,6 +472,11 @@ struct Project {
     FlexSettings flex {};                        // Flex Beat (Shift + Pad FX)
     std::array<Track, track_count> tracks {};
     KnobFx knob_fx {};         // Knob FX (parity phase 7)
+    // The stock app's Knob FX insert on the drum track's submix as an .xpj has it (sample-purist's Purist, kept in
+    // SKNB): its LP Filter at Freq and Res 0..1 (every stock project's: 1 and 0), heard on the kit under
+    // EngineHost::use_stock_pads() whether Knob FX is on or not, as the stock app plays it. Melodee sets none.
+    struct StockKnob { bool on = false; float freq = 1.0f, res = 0.0f; };
+    StockKnob stock_knob {};
     MasterComp compressor {};  // Shift + Pad 5 (parity phase 7)
     Song song {};              // (Motion is each pattern's own since roadmap P1: Pattern::motion)
     std::array<Bus, bus_count> buses {};

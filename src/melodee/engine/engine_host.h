@@ -297,6 +297,11 @@ public:
     // the bar, One Shot for the bar. For an app replaying the stock app (sample-purist's Purist); called once, before
     // the first block is rendered (it makes the shapes' history).
     void use_stock_flex() { if (!stock_flex && !is_lean) stock_flex = std::make_unique<FlexShapes>(); }
+    // A kit's pads as the stock MPC Sample app plays them (engine/stock_pad.h, SamplerEngine::set_stock()), and the
+    // stock app's Knob FX insert (Project::stock_knob) on each kit as it leaves its engine. For sample-purist's Purist;
+    // called once, before the first block is rendered.
+    void use_stock_pads();
+    bool stock_pads_on() const { return stock_pads; }
     bool stock_flex_on() const { return stock_flex != nullptr; }
     unsigned live_punches() const { return live_on.load(std::memory_order_relaxed); }  // Pad FX: a bit a live slot sounding
     unsigned kept_punches() const { return kept_on.load(std::memory_order_relaxed); }  // pad-fx C: a bit a kept slot sounding
@@ -468,6 +473,9 @@ private:
         Arp arp;
         NoteRepeat repeat;
         SamplerEngine sampler;
+        stock::Filter stock_knob;            // use_stock_pads(): the stock app's Knob FX LP Filter on the kit
+        struct StockKnobBuffer { float l[block] {}, r[block] {}; };
+        std::unique_ptr<StockKnobBuffer> stock_knob_io; // use_stock_pads(): the pads through it, this block
         MidiEngine midi; // silent: a MIDI track (docs/MIDI_TRACKS.md)
         PluginEngine plugin;             // a PLUGIN track: the rack's plug-in for `plugin_entry`
         uint8_t plugin_entry = no_plugin;
@@ -956,6 +964,10 @@ private:
     void start_flex();
     std::atomic<unsigned> flex_now {0};
     std::unique_ptr<FlexShapes> stock_flex; // use_stock_flex(): the stock app's shapes in place of `flex`
+    bool stock_pads = false;                // use_stock_pads()
+    Project::StockKnob stock_knob {};       // the project's, under use_stock_pads()
+    float stock_knob_rate = 0;              // the rate its filters were set for
+    void stock_knob_setup();
     PendingPunch pending;
     bool song_recording = false, punch_from_song = false, live_punch = false;
     uint32_t song_punch_until = 0; // the tick a song punch lets go

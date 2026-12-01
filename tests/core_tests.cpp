@@ -55,6 +55,7 @@
 #include "melodee/engine/punch.h"
 #include "melodee/engine/pad_fx_info.h"
 #include "melodee/engine/flex_shapes.h"
+#include "melodee/engine/stock_pad.h"
 #include "melodee/shell/mpc_effect_state.h"
 #include "melodee/model/mod_matrix.h"
 #include "melodee/engine/arp.h"
@@ -11970,6 +11971,104 @@ void recall_lengths() {
 
 // The stock MPC Sample's Flex Beat (engine/flex_shapes.h; sample-purist reference/session-1/FINDINGS.md, "Flex Beat"):
 // its shapes' envelopes, a pad taking over at the next bar, One Shot for one bar, Mix, Quantize off.
+// A pad's sound as the stock MPC Sample app plays it (engine/stock_pad.h; sample-purist reference/session-1/FINDINGS.md,
+// "A pad's sound"): the filter's impulse responses as its takes have them (each within -80 dB of the take), the
+// envelope's 64-frame steps and curves, the balance and the kit's straight gain, the End frame, the file sections.
+void stock_pad_sound() {
+    using namespace melodee::stock;
+    auto ir = [](FilterKind kind, float cutoff, float reso, std::initializer_list<float> want) {
+        Filter f;
+        f.start(kind, cutoff, reso, 44100.0f);
+        bool ok = true;
+        unsigned n = 0;
+        for (float w : want) {
+            float l = n == 0 ? 1.0f : 0.0f, r = l;
+            f.process(l, r);
+            ok = ok && std::fabs(l - w) < 2e-6f && l == r;
+            ++n;
+        }
+        return ok;
+    };
+    CHECK(ir(FilterKind::Classic, 1.0f, 0.0f, {0.0f, 1.18203139f, -0.251700789f, 0.0665771365f, -0.00287970551f, 0.00293929549f}));
+    CHECK(ir(FilterKind::Lp2, 64 / 127.0f, 0.0f, {0.0f, 0.00400376972f, 0.0101439413f, 0.0156552605f, 0.0203564968f}));
+    CHECK(ir(FilterKind::Hp2, 64 / 127.0f, 32 / 127.0f, {0.490409821f, 0.21304518f, 0.0800989494f, 0.0110006966f, -0.0258297175f}));
+    CHECK(ir(FilterKind::Lp4, 1.0f, 0.0f, {0.0f, 0.0f, 1.35734463f, -0.431807339f, 0.084090434f, -0.00965402089f})); // Knob FX's LP Filter
+    CHECK(ir(FilterKind::Hp4, 32 / 127.0f, 0.0f, {0.988579869f, -0.0394479558f, -0.0413961112f, -0.0418621488f}));
+    CHECK(ir(FilterKind::Bp2, 64 / 127.0f, 0.0f, {0.0221166499f, 0.0695366338f, 0.0625667125f, 0.0535325296f}));
+    CHECK(ir(FilterKind::Bp4, 96 / 127.0f, 32 / 127.0f, {0.0f, 0.103039213f, 0.163648471f, 0.0977009982f, -0.038383849f}));
+    CHECK(ir(FilterKind::Hp1, 0.29f, 0.0f, {0.989548087f, -0.0206853412f, -0.0202529393f, -0.019829575f}));
+    CHECK(std::fabs(table_at(filter_tables(44100.0f).two_pole, 1.0f) - 1.7273485f) < 1e-5f); // 20 kHz
+    // The envelope: worked out at the end of each 64 frames, a straight line there (attack 64: 0.018961 at frame 64).
+    const float t64 = envelope_frames(64 / 127.0f, 44100.0f);
+    CHECK(std::fabs(t64 - 7954.73f) < 0.05f);
+    dsp::Envelope env;
+    dsp::Envelope::Shape shape;
+    shape.stock = {true, 0, t64, envelope_frames(10 / 127.0f, 44100.0f), 0, 0};
+    env.gate(true);
+    std::vector<float> got;
+    for (unsigned f = 0; f < 9000 && env.active(); ++f) got.push_back(env.next(shape));
+    CHECK(got[0] == 0.0f && std::fabs(got[32] - 0.5f * rise(64 / t64)) < 1e-6f && std::fabs(got[64] - rise(64 / t64)) < 1e-6f);
+    CHECK(std::fabs(rise(64 / t64) - 0.018961f) < 2e-6f);
+    // Attack over at the tick past its time (8000), the decay from the next: 64 frames on it is fall(64 / its time).
+    CHECK(got[8000] == 1.0f && std::fabs(got[8064] - fall(64 / envelope_frames(10 / 127.0f, 44100.0f))) < 1e-6f);
+    CHECK(got.size() < 8400 && !env.active());
+    // Decay from the end: once fewer frames are left than its time (71.8 for 6), from the next 64 frames.
+    shape.stock = {true, 1, 0, envelope_frames(6 / 127.0f, 44100.0f), 0, 1000};
+    env.gate(true);
+    got.clear();
+    for (unsigned f = 0; f < 1100; ++f) got.push_back(env.next(shape));
+    CHECK(got[0] == 1.0f && got[959] == 1.0f && got[960] == 1.0f && got[961] < 1.0f && got[1023] > 0.03f && got[1088] == 0.0f);
+    // Note On: let go at frame 100, the release (0: 1 ms) from frame 128.
+    shape.stock = {true, 2, envelope_frames(1 / 127.0f, 44100.0f), 0, envelope_frames(0, 44100.0f), 0};
+    env.gate(true);
+    got.clear();
+    for (unsigned f = 0; f < 300; ++f) {
+        if (f == 100) env.gate(false);
+        got.push_back(env.next(shape));
+    }
+    CHECK(std::fabs(got[1] - 1 / 64.0f) < 1e-6f && got[64] == 1.0f && got[127] == 1.0f && got[129] < 1.0f && got[192] == 0.0f);
+    // A kit pad: the balance (L25: right at half), the kit's level 100 as 0.7079, a Note On held to its End frame.
+    dsp::device_rate.store(44100.0f);
+    SampleData data;
+    data.frames = 1000; data.left.assign(1000, 0.5f); data.right.assign(1000, 0.5f);
+    SamplerEngine::Table table {};
+    table[0] = &data;
+    SamplerEngine engine;
+    engine.set_samples(&table);
+    engine.set_stock(true);
+    engine.set_param(sampler::Level, 100);
+    PadSound pad;
+    pad.sample = 0; pad.start = 0; pad.end = 999; pad.play = PadPlay::Gate; pad.attack = 0; pad.pan = -25;
+    engine.set_pad(0, pad);
+    engine.note_on(int(sampler_first_note), 127);
+    std::vector<float> l(1100, 0.0f), r(1100, 0.0f);
+    for (unsigned at = 0; at < 1100; at += 100) engine.render_stereo(l.data() + at, r.data() + at, 100);
+    CHECK(std::fabs(l[500] - 0.5f * 0.70794576f) < 1e-6f && std::fabs(r[500] - 0.25f * 0.70794576f) < 1e-6f);
+    CHECK(l[998] != 0.0f && l[999] == 0.0f); // [Start, End): 999 frames
+    // The stock app's one-pole high pass on a pad and its Knob FX insert through Melodee's project file.
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    project->samples.edit(0) = SampleRef {};
+    std::snprintf(project->samples.edit(0).path, sizeof(SampleRef::path), "%s", "a.wav");
+    project->tracks[0].engine = EngineKind::Sampler;
+    project->tracks[0].pads[3].sample = 0; project->tracks[0].pads[3].stock_hp1 = true;
+    project->tracks[0].pads[4].sample = 0; project->tracks[0].pads[4].stock_direct = true;
+    project->stock_knob = {true, 0.5f, 0.3f};
+    auto back = std::make_unique<Project>();
+    auto back_bank = std::make_unique<PatternBank>();
+    CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
+    CHECK(back->tracks[0].pads[3].stock_hp1 && !back->tracks[0].pads[3].stock_direct && !back->tracks[0].pads[2].stock_hp1);
+    CHECK(back->tracks[0].pads[4].stock_direct && !back->tracks[0].pads[4].stock_hp1);
+    CHECK(back->stock_knob.on && back->stock_knob.freq == 0.5f && back->stock_knob.res == 0.3f);
+    auto plain = std::make_unique<Project>(), none = std::make_unique<Project>();
+    CHECK(load_project(save_project(*plain, *bank), *none, *back_bank).empty() && !none->stock_knob.on); // Melodee's: none
+    // The LP Filter's state in stock's blank project: Freq 1, Res 0.
+    float freq = 0, res = 1;
+    CHECK(mpc_state_float("75.AMjUSA....P.C..........................A.........XjbkEG...3OC.........fTkMG.......kTEMUQT4TPMUT.....", "Freq", freq) && freq == 1.0f);
+    CHECK(mpc_state_float("75.AMjUSA....P.C..........................A.........XjbkEG...3OC.........fTkMG.......kTEMUQT4TPMUT.....", "Res", res) && res == 0.0f);
+    std::printf("stock pad sound ok\n");
+}
+
 void stock_flex_shapes() {
     CHECK(std::string(stock_flex_shape(0).name) == "Empty" && std::string(stock_flex_shape(1).name) == "Snare Repeat");
     CHECK(std::string(stock_flex_shape(7).name) == "Rewind" && std::string(stock_flex_shape(15).name) == "Gate");
@@ -12102,6 +12201,7 @@ int main() {
     mpc_project_save_new_parts();
     mpc_project_save_stock_facts();
     stock_flex_shapes();
+    stock_pad_sound();
     flex_beat_state();
     mpc_project_save_sample_names();
     empty_pads_round_trip();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/mpc_effect_state.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -84,6 +85,21 @@ std::string state_base64_encode(const std::vector<uint8_t>& bytes) {
         out += table[v];
     }
     return out;
+}
+
+bool mpc_state_float(const std::string& state, const std::string& name, float& value) {
+    const std::vector<uint8_t> bytes = state_base64_decode(state);
+    if (bytes.size() < 8 || name.empty()) return false;
+    std::vector<uint8_t> key(8, 0);
+    uint64_t length = name.size();
+    for (unsigned b = 0; b < 8; ++b) key[b] = uint8_t(length >> (8 * b));
+    key.insert(key.end(), name.begin(), name.end());
+    auto at = std::search(bytes.begin(), bytes.end(), key.begin(), key.end());
+    if (at == bytes.end() || size_t(bytes.end() - at) < key.size() + 4) return false;
+    uint32_t bits = 0;
+    for (unsigned b = 0; b < 4; ++b) bits |= uint32_t(at[std::ptrdiff_t(key.size() + b)]) << (8 * b);
+    std::memcpy(&value, &bits, 4);
+    return std::isfinite(value);
 }
 
 std::string state_xml_double(double value) {

@@ -350,6 +350,10 @@ void read_pad(const juce::var& instrument, const juce::var& layer, unsigned slot
     pad.resonance = percent(number(filter, "filterResonance"));
     pad.filter_amount = percent(number(filter, "filterEnvelopeAmount"));
     pad.filter = filter_of(integer(filter, "filterType", 29));
+    // Type 6, the one-pole high pass: the stock app's Filter page shows it as Off and plays it (Purist plays it too).
+    if (stock && integer(filter, "filterType", 29) == 6) { pad.filter = PadFilter::Off; pad.stock_hp1 = true; }
+    // Its route: 1 the drum track's submix (Knob FX's insert), else past it (a pad Knob FX leaves out, Resample Pad's).
+    if (stock) pad.stock_direct = integer(mix["audioRoute"], "destination", 1) != 1;
     // Wide open: nothing to hear. The stock app shows it as Classic (every pad of its blank project), and K3 steps on from
     // there, so a project read for it keeps Classic.
     if (!stock && pad.filter == PadFilter::Classic && pad.cutoff == 100 && !pad.resonance && !pad.filter_amount) pad.filter = PadFilter::Off;
@@ -738,10 +742,10 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
         track.mix.pan = pan_of(number(mix, "pan", 0.5));
         track.mix.mute = flag(mix, "mute") || flag(source, "mute");
         track.mix.solo = flag(mix, "solo");
-        // The stock app's Kit Volume (Mix, Shift + K2): the track's volume, once set (volumeKnown). The factory temp
-        // project's 1.0 with volumeKnown false shows +6 dB in the stock app; whether it plays so is not known, so it
-        // stays at 0 dB here (sample-purist reference/session-1/FINDINGS.md, "Sample mode's value steps").
-        if (stock_steps && flag(source, "volumeKnown")) {
+        // The stock app's Kit Volume (Mix, Shift + K2): the track's volume, volumeKnown or not. The factory temp
+        // project's 1.0 with volumeKnown false shows +6 dB in the stock app and plays as 1.0 with volumeKnown on: a
+        // straight gain, 3 dB over 0.7079 (sample-purist reference/session-1/FINDINGS.md, "A pad's sound").
+        if (stock_steps) {
             const double volume = std::clamp(number(source, "volume", 0.7079), 0.0, 1.0);
             if (const int v = hundredths(volume); v >= 0) set_kit_stock_step(track, v);
             else track.params[sampler::Level] = int16_t(level_of(volume));
@@ -844,6 +848,28 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
                     project.flex.mode = flex.loop ? 1 : 0;
                     return;
                 }
+    }();
+
+    // The stock app's Knob FX insert, for Purist: the drum track's submix's LP Filter (every stock project has it, at
+    // Freq 1 and Res 0), which the stock app plays whether Knob FX is on or not.
+    if (stock_steps) [&] {
+        const auto* tracks = data["tracks"].getArray();
+        if (!tracks) return;
+        for (const auto& track : *tracks) {
+            if (!track["name"].toString().startsWith("Submix")) continue;
+            const auto& inserts = track["program"]["mixable"]["inserts"];
+            const auto* effects = inserts["effects"].getArray();
+            if (!effects || !flag(inserts, "insertsEnabled", true)) return;
+            for (const auto& effect : *effects) {
+                if (effect["plugin"]["description"]["name"].toString() != "LP Filter" || !flag(effect, "enable", true)) continue;
+                const std::string state = effect["plugin"]["state"].toString().toStdString();
+                float freq = 1, res = 0;
+                if (!mpc_state_float(state, "Freq", freq) || !mpc_state_float(state, "Res", res)) continue;
+                project.stock_knob = {true, std::clamp(freq, 0.0f, 1.0f), std::clamp(res, 0.0f, 1.0f)};
+                return;
+            }
+            return; // the first submix only: the drum track's
+        }
     }();
 
     // One time signature for every pattern, as in Melodee: the first sequence's.
