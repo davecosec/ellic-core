@@ -12202,6 +12202,33 @@ void stock_compressor() {
     CHECK(same == in);
 }
 
+// The stock app's Pad FX (shell/mpc_effect_state.h Trigger FX, engine/pad_fx_info.h): values read and written, the
+// knobs' CC as the stock app keeps them, its cards' text and Melodee's values (stock run p7, CC 0 / 32 / 64 / 127).
+void stock_pad_fx_values() {
+    const std::string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <PluginState><param id=\"Half Speed Latch\" value=\"0.0\"/>"
+        "<param id=\"Half Speed 1\" value=\"0.5\"/><param id=\"Half Speed 2\" value=\"1.0\"/><param id=\"Half Speed 3\" value=\"0.5\"/>"
+        "<param id=\"Beat Repeat 1\" value=\"0.5714285969734192\"/><param id=\"Beat Repeat 2\" value=\"0.0\"/>"
+        "<param id=\"Beat Repeat 3\" value=\"0.5\"/></PluginState>";
+    std::vector<uint8_t> bytes {'A', 'C', 'V', 'S', 0, 0, 0, 0, 'V', 'C', '2', '!'};
+    for (unsigned b = 0; b < 4; ++b) bytes.push_back(uint8_t(xml.size() >> (8 * b)));
+    bytes.insert(bytes.end(), xml.begin(), xml.end());
+    bytes.push_back(0);
+    const std::string state = state_base64_encode(bytes);
+    TriggerFxState fx;
+    CHECK(read_trigger_fx_state(state, fx) && fx.found[0] && fx.found[12] && !fx.found[1]);
+    CHECK(fx.values[0][0] == 0.5f && fx.values[0][1] == 1.0f && fx.values[12][0] == 4.0f / 7.0f);
+    CHECK(write_trigger_fx_state(state, fx.values) == state);
+    fx.values[12][0] = stock_pad_fx_from_knob(12, 0, 32);
+    const std::string written = mpc_state_xml(write_trigger_fx_state(state, fx.values));
+    CHECK(written.find("id=\"Beat Repeat 1\" value=\"0.2857142984867096\"") != std::string::npos);
+    CHECK(stock_pad_fx_text(12, 0, stock_pad_fx_from_knob(12, 0, 64)) == "1/16" && stock_pad_fx_text(10, 0, stock_pad_fx_from_knob(10, 0, 64)) == "Tube Amp");
+    CHECK(stock_pad_fx_text(14, 1, 0.5f) == "0.00" && stock_pad_fx_text(15, 0, 0.5f) == "62 ms" && stock_pad_fx_text(2, 0, 0.5f) == "0.40 Hz");
+    CHECK(stock_pad_fx_text(13, 1, stock_pad_fx_from_knob(13, 1, 32)) == "4" && stock_pad_fx_from_knob(0, 0, 32) == 0.0f);
+    CHECK(stock_pad_fx_label(4, 1) == "-" && stock_pad_fx_label(14, 2) == "Mode" && stock_pad_fx_text(9, 0, 1.0f) == "2.00");
+    CHECK(stock_pad_fx_value(0, 0, 0.5f) == 1 && stock_pad_fx_value(1, 0, 0.5f) == 180 && stock_pad_fx_value(15, 0, 0.5f) == 63);
+    std::printf("stock pad fx ok\n");
+}
+
 void flex_beat_state() {
     CHECK(state_xml_double(1.0) == "1.0" && state_xml_double(0.0) == "0.0" && state_xml_double(0.5) == "0.5");
     CHECK(state_xml_double(double(0.76f)) == "0.7599999904632568" && state_xml_double(double(0.01f)) == "0.009999999776482582");
@@ -12473,6 +12500,7 @@ int main() {
     stock_pad_sound();
     flex_beat_state();
     stock_compressor();
+    stock_pad_fx_values();
     mpc_project_save_sample_names();
     empty_pads_round_trip();
     bank_sets();

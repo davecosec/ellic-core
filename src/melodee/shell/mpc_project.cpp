@@ -4,6 +4,7 @@
 #include "melodee/shell/mpc_effect_state.h"
 #include "melodee/shell/mpc_wav_slices.h"
 #include "melodee/engine/engine_info.h"
+#include "melodee/engine/pad_fx_info.h"
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/sample_data.h"
 #include "melodee/engine/sampler.h"
@@ -915,6 +916,28 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
                 return;
             }
         }
+    }();
+
+    // The stock app's Pad FX, for Purist: its insert "Trigger FX" on the outputs ("Pad-Controlled FXs" before 1.4),
+    // K1-K3 of each effect, and Melodee's Pad FX values from them (engine/pad_fx_info.h stock_pad_fx_value()).
+    if (stock_steps) [&] {
+        const auto* outputs = data["mixer"]["outputs"].getArray();
+        if (!outputs) return;
+        for (const auto& out : *outputs)
+            if (const auto* effects = out["mixable"]["inserts"]["effects"].getArray())
+                for (const auto& effect : *effects) {
+                    const auto name = effect["plugin"]["description"]["name"].toString();
+                    if (name != "Trigger FX" && name != "Pad-Controlled FXs") continue;
+                    TriggerFxState fx;
+                    if (!read_trigger_fx_state(effect["plugin"]["state"].toString().toStdString(), fx)) continue;
+                    project.stock_pad_fx.on = true;
+                    for (unsigned pad = 0; pad < 16; ++pad) {
+                        if (!fx.found[pad]) continue;
+                        project.stock_pad_fx.values[pad] = fx.values[pad];
+                        for (unsigned k = 0; k < 3; ++k) project.pad_fx_params[pad][k] = stock_pad_fx_value(pad, k, fx.values[pad][k]);
+                    }
+                    return;
+                }
     }();
 
     // The stock app's Knob FX insert, for Purist: the drum track's submix's LP Filter (every stock project has it, at

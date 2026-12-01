@@ -50,4 +50,17 @@ bool read_color_compressor_state(const std::string& state, std::array<float, 6>&
 // The state with the six values written in, every other byte as it was; "" when the state is not one.
 std::string write_color_compressor_state(const std::string& state, const std::array<float, 6>& values);
 
+// The stock app's Pad FX as its insert "Trigger FX" keeps them: for each of its sixteen effects (in the pads' order:
+// Half Speed, Chorus, Flanger, Phaser, Comb Filter, LP Filter, HP Filter, BP Filter, Ring Mod, LoFi, Color,
+// Granulator, Beat Repeat, Rev Stepper, Delay, Reverb) parameters "<name> 1" to "<name> 3" (K1-K3, 0..1) and
+// "<name> Latch". Effects the state does not hold keep their values; false when it holds none.
+const char* trigger_fx_name(unsigned pad);
+struct TriggerFxState {
+    std::array<std::array<float, 3>, 16> values {};
+    std::array<bool, 16> found {};
+};
+bool read_trigger_fx_state(const std::string& state, TriggerFxState& out);
+// The state with each found effect's K1-K3 written (as JUCE writes a float as a double); "" when it is not one.
+std::string write_trigger_fx_state(const std::string& state, const std::array<std::array<float, 3>, 16>& values);
+
 } // namespace melodee

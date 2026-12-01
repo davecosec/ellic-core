@@ -825,6 +825,17 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         w.u8(project.stock_comp.insert_off ? 1 : 0);
         w.end(at);
     }
+    // The stock app's Pad FX values (Project::stock_pad_fx, sample-purist's Purist): 48 floats' bits. Melodee sets none.
+    if (project.stock_pad_fx.on) {
+        at = w.begin("SPFX");
+        for (const auto& fx : project.stock_pad_fx.values)
+            for (float v : fx) {
+                uint32_t bits;
+                std::memcpy(&bits, &v, 4);
+                w.u32(bits);
+            }
+        w.end(at);
+    }
     // The stock app's sequencer values (Project::stock_seq, sample-purist's Purist): Rec Quant, Time Correct's swing.
     // Melodee sets none, so its files have no SSEQ; older builds skip it.
     if (project.stock_seq.on) {
@@ -1296,6 +1307,15 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             }
             c.insert_off = r.u8() != 0;
             if (r.ok) { c.on = true; project->stock_comp = c; }
+        } else if (name == "SPFX") { // the stock app's Pad FX values (sample-purist's Purist); without them none
+            Project::StockPadFx fx;
+            for (auto& values : fx.values)
+                for (auto& v : values) {
+                    const uint32_t bits = r.u32();
+                    std::memcpy(&v, &bits, 4);
+                    if (!(v >= 0 && v <= 1)) r.ok = false;
+                }
+            if (r.ok) { fx.on = true; project->stock_pad_fx = fx; }
         } else if (name == "SSNG") { // the stock app's Song (sample-purist's Purist); without it none
             auto& s = project->stock_song;
             s = {};

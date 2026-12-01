@@ -493,6 +493,16 @@ struct Project {
         bool operator!=(const StockComp& o) const { return !(*this == o); }
     };
     StockComp stock_comp {};
+    // The stock app's Pad FX values as an .xpj keeps them in its "Trigger FX" insert (sample-purist's Purist, kept in
+    // SPFX): K1-K3 of each of the sixteen (in the pads' order), 0..1 as the file has them. Purist's pages turn these;
+    // pad_fx_params follows them (engine/pad_fx_info.h stock_pad_fx_value()). Melodee sets none.
+    struct StockPadFx {
+        bool on = false;
+        std::array<std::array<float, 3>, 16> values {};
+        bool operator==(const StockPadFx& o) const { return on == o.on && values == o.values; }
+        bool operator!=(const StockPadFx& o) const { return !(*this == o); }
+    };
+    StockPadFx stock_pad_fx {};
     // The stock app's project-wide sequencer values an .xpj keeps in data.quantiser (sample-purist's Purist, kept in
     // SSEQ): Rec Quant on or off, and Time Correct's swing 50..75 % (its notes moved by Time Correct and its Note Repeat
     // swung). Q is every pattern's division. Melodee sets none.

@@ -202,4 +202,38 @@ std::string write_color_compressor_state(const std::string& state, const std::ar
     return state_base64_encode(bytes);
 }
 
+namespace {
+const char* const trigger_names[16] {"Half Speed", "Chorus", "Flanger", "Phaser", "Comb Filter", "LP Filter", "HP Filter",
+                                     "BP Filter", "Ring Mod", "LoFi", "Color", "Granulator", "Beat Repeat", "Rev Stepper",
+                                     "Delay", "Reverb"};
+std::string trigger_marker(unsigned pad, unsigned k) {
+    return std::string("id=\"") + trigger_names[pad % 16] + " " + char('1' + k) + "\" value=\"";
+}
+} // namespace
+
+const char* trigger_fx_name(unsigned pad) { return trigger_names[pad % 16]; }
+
+bool read_trigger_fx_state(const std::string& state, TriggerFxState& out) {
+    const std::string xml = mpc_state_xml(state);
+    if (xml.find("<PluginState>") == std::string::npos) return false;
+    bool any = false;
+    for (unsigned pad = 0; pad < 16; ++pad) {
+        for (unsigned k = 0; k < 3; ++k) {
+            const double v = attribute(xml, trigger_marker(pad, k), -1);
+            if (v < 0) continue;
+            out.values[pad][k] = float(v > 1 ? 1 : v);
+            out.found[pad] = any = true;
+        }
+    }
+    return any;
+}
+
+std::string write_trigger_fx_state(const std::string& state, const std::array<std::array<float, 3>, 16>& values) {
+    std::string xml = mpc_state_xml(state);
+    if (xml.find("<PluginState>") == std::string::npos) return "";
+    for (unsigned pad = 0; pad < 16; ++pad)
+        for (unsigned k = 0; k < 3; ++k) set_attribute(xml, trigger_marker(pad, k), state_xml_double(double(values[pad][k])));
+    return mpc_state_with_xml(state, xml);
+}
+
 } // namespace melodee
