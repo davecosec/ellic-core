@@ -210,6 +210,10 @@ public:
         std::array<std::array<char, 24>, StemRing::stem_count> stem_names {};
         std::array<std::array<char, 72>, StemRing::pad_most> pad_paths {};
         std::array<uint8_t, StemRing::pad_most> pad_tracks {}; // each pad stem's track (its delay: StemRing::pad_delay)
+        // A mixdown into a file of the app's own (the stock app's Export, sample-purist's Purist): its whole path (a file
+        // there replaced), `lead` silent frames first, integer PCM not dithered. Empty: Melodee/Mixdowns' free name.
+        char path[240] {};
+        uint32_t lead = 0;
     };
     bool render(const Render& job) { return renders.push(job); }
     StemRing* stem_ring(); // MIDI thread: made the first time stems are wanted, kept after

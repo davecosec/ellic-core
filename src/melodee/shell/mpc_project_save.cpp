@@ -421,11 +421,11 @@ bool put_sample(Value& data, Value* program, Value* instruments, unsigned n, Mpc
 }
 
 // Pattern `p` as a sequence the way the stock app makes one (1.4.0.8, a sequence's length set on SEQ): key p, "Sequence
-// NN", at `bpm`, a clip for each of the file's tracks in track-name order, a Drum track's clip named "Drum 001" whatever
+// NN" (or `own_name`), at `bpm`, a clip for each of the file's tracks in track-name order, a Drum track's clip named "Drum 001" whatever
 // the track is called (the stock app's name for its drum track; a second one's would be "Drum 002", not seen), put at
 // the end of data.sequences (save_into_mpc_project lists them in the stock app's order after). False when the file has
 // no list for it.
-bool add_sequence(Value& data, unsigned p, uint32_t length, const Project& after, double bpm) {
+bool add_sequence(Value& data, unsigned p, uint32_t length, const Project& after, double bpm, const std::string& own_name = {}) {
     Value* sequences = data.find("sequences");
     Value* tracks = data.find("tracks");
     if (!sequences || !sequences->is_array() || !tracks) return false;
@@ -437,7 +437,7 @@ bool add_sequence(Value& data, unsigned p, uint32_t length, const Project& after
     put(s.find("key"), p);
     char name[24];
     std::snprintf(name, sizeof(name), "Sequence %02u", p + 1);
-    v->find("name")->set_string(name);
+    v->find("name")->set_string(own_name.empty() ? std::string(name) : own_name);
     v->find("bpm")->set_number(bpm);
     put(v->find("lengthBars"), std::max(1.0, std::round(pulses / bar)));
     put(v->find("loopEndBar"), std::max(1.0, std::round(pulses / bar)));
@@ -475,6 +475,74 @@ bool add_sequence(Value& data, unsigned p, uint32_t length, const Project& after
     for (auto& clip : made) clips.items.push_back(std::move(clip));
     sequences->items.push_back(std::move(s));
     return true;
+}
+
+// An event of the stock app's own (an automation one) at `time` pulses: type 0 a tempo change (seqEventList), types 1 and
+// 2 the pair its Song export puts in every clip at each step's start (automation notes 256 and 257, parameter 256).
+Value automation_event(double time, int type, int note, double value, int parameter) {
+    Value e = parsed("{\"version\": 2, \"time\": 0, \"type\": 0, \"channel\": 0, \"selected\": false, \"muted\": false, "
+                     "\"invented\": false, \"automation\": {\"note\": 256, \"value\": 0.0, \"parameter\": 256}}");
+    put(e.find("time"), time);
+    put(e.find("type"), type);
+    Value* a = e.find("automation");
+    put(a->find("note"), note);
+    a->find("value")->set_number(mpc_float(value));
+    put(a->find("parameter"), parameter);
+    return e;
+}
+
+bool is_tempo_event(const Value& event) {
+    const Value* type = event.find("type");
+    const Value* parameter = at(const_cast<Value*>(&event), {"automation", "parameter"});
+    return type && type->integer() == 0 && parameter && parameter->integer() == mpc_tempo_parameter;
+}
+
+// The pattern's tempo changes as the sequence's seqEventList tempo events (others kept), in time order.
+void put_tempos(Value& sequence, const Pattern& pattern) {
+    Value* events = at(&sequence, {"seqEventList", "events"});
+    if (!events || !events->is_array()) return;
+    std::vector<Value> kept;
+    for (auto& e : events->items)
+        if (!is_tempo_event(e)) kept.push_back(std::move(e));
+    for (const auto& s : pattern.tempos)
+        kept.push_back(automation_event(double(s.tick) * mpc_ticks, 0, 256, (s.tempo / 10.0 - 20) / 979.0, mpc_tempo_parameter));
+    std::stable_sort(kept.begin(), kept.end(), [](const Value& a, const Value& b) {
+        const Value* ta = a.find("time");
+        const Value* tb = b.find("time");
+        return (ta ? ta->number() : 0) < (tb ? tb->number() : 0);
+    });
+    events->items = std::move(kept);
+}
+
+// A sequence made from the Song: the pair of automation events at each step's start (its tempo changes' ticks) in every
+// clip, ahead of the notes there.
+void put_step_marks(Value& sequence, const Pattern& pattern) {
+    Value* maps = sequence.find("trackClipMaps");
+    if (!maps || maps->items.empty()) return;
+    for (auto& c : maps->items[0].items) {
+        Value* events = at(c.find("value"), {"eventList", "events"});
+        if (!events || !events->is_array()) continue;
+        std::vector<Value> marks;
+        for (const auto& s : pattern.tempos) {
+            marks.push_back(automation_event(double(s.tick) * mpc_ticks, 1, 256, 0, 256));
+            marks.push_back(automation_event(double(s.tick) * mpc_ticks, 2, 257, 0, 256));
+        }
+        for (auto& e : events->items) marks.push_back(std::move(e));
+        std::stable_sort(marks.begin(), marks.end(), [](const Value& a, const Value& b) {
+            const Value* ta = a.find("time");
+            const Value* tb = b.find("time");
+            return (ta ? ta->number() : 0) < (tb ? tb->number() : 0);
+        });
+        events->items = std::move(marks);
+    }
+}
+
+// The first song's name ("(unnamed)" as the stock app writes it).
+std::string first_song_name(Value& data) {
+    Value* songs = data.find("songs");
+    if (!songs || !songs->is_array() || songs->items.empty()) return "(unnamed)";
+    const Value* name = songs->items[0].find("name");
+    return name && name->is_string() ? name->text : std::string("(unnamed)");
 }
 
 // Each pattern's place in data.sequences again, by key (a sequence put in moves the ones after it).
@@ -518,6 +586,7 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
     if (!tracks || !tracks->is_array()) return;
     const uint32_t bar_pulses = after.bar_ticks() * mpc_ticks;
     std::vector<std::string> replaced; // sample files layers named before a WAV file was put on their pads
+    std::array<bool, pattern_count> tempos_done {}; // a sequence's tempo changes written (by its first kit track's pattern)
 
     for (unsigned t = 0; t < track_count; ++t) {
         auto& m = map.tracks[t];
@@ -576,18 +645,29 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
                 if (strength) { put_float(strength, pa.feel.strength / 100.0); ++report.patterns; }
                 else ++report.left_out;
             }
-            if (pa.length == pb.length && pa.events == pb.events) continue;
+            if (pa.length == pb.length && pa.events == pb.events && pa.tempos == pb.tempos) continue;
             int s = map.sequence[p];
+            bool made = false;
             if (s < 0 && !pa.events.empty()) { // a pattern the file has no sequence for yet: one in the MPC's shape
                 const double bpm = after.pattern_tempo[p] ? after.pattern_tempo[p] / 10.0 : new_sequence_bpm > 0 ? new_sequence_bpm : after.tempo / 10.0;
-                if (!add_sequence(*data, p, pa.length, after, bpm)) { ++report.left_out; continue; }
+                // One made from the stock app's Song (Purist) is named after it, as its Export > Sequence names it.
+                const std::string own = after.stock_song.made_from_song(p) ? "From Song 1- " + first_song_name(*data) : std::string();
+                if (!add_sequence(*data, p, pa.length, after, bpm, own)) { ++report.left_out; continue; }
                 map_sequences(*data, map);
                 s = map.sequence[p];
+                made = true;
                 ++report.sequences;
             }
             if (s < 0 || !sequences || size_t(s) >= sequences->items.size()) { if (!pa.events.empty()) ++report.left_out; continue; }
             Value* sequence = sequences->items[size_t(s)].find("value");
             if (!sequence) { ++report.left_out; continue; }
+            // Its tempo changes (Purist: a sequence made from the Song), once a sequence; the step marks with a new one.
+            if (!tempos_done[p] && (made ? !pa.tempos.empty() : pa.tempos != pb.tempos)) {
+                tempos_done[p] = true;
+                put_tempos(*sequence, pa);
+                if (made && after.stock_song.made_from_song(p)) put_step_marks(*sequence, pa);
+                ++report.patterns;
+            }
             if (pa.length != pb.length) {
                 const double old_pulses = double(pb.length) * mpc_ticks, pulses = double(pa.length) * mpc_ticks;
                 const double bars = std::max(1.0, std::round(pulses / std::max(1u, bar_pulses)));
@@ -614,6 +694,24 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
             }
             ++report.patterns;
         }
+    }
+
+    // The stock app's Song (Purist): the first song's steps, each played once ("item.repeats" 1, as the stock app writes
+    // every step).
+    if (after.stock_song.on && !(after.stock_song.count == before.stock_song.count &&
+                                 std::equal(after.stock_song.steps.begin(), after.stock_song.steps.begin() + after.stock_song.count,
+                                            before.stock_song.steps.begin()))) {
+        Value* songs = data->find("songs");
+        Value* items = songs && songs->is_array() && !songs->items.empty() ? songs->items[0].find("items") : nullptr;
+        if (items && items->is_array()) {
+            items->items.clear();
+            for (unsigned n = 0; n < after.stock_song.count; ++n) {
+                Value step = parsed("{\"item.sequenceIndex\": 0, \"item.repeats\": 1}");
+                put(step.find("item.sequenceIndex"), after.stock_song.steps[n]);
+                items->items.push_back(std::move(step));
+            }
+            ++report.sequences;
+        } else ++report.left_out;
     }
 
     // A sample no layer uses any more leaves the samples lists, as the stock app keeps them.

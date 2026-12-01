@@ -487,6 +487,23 @@ struct Project {
     // swung). Q is every pattern's division. Melodee sets none.
     struct StockSeq { bool on = false, rec_quantize = false; uint8_t swing = 50; };
     StockSeq stock_seq {};
+    // The stock app's Song (sample-purist's Purist, kept in SSNG; an .xpj's first song): its steps, each a sequence played
+    // once, and the patterns its Export made from a song (written as "From Song 1- <name>"). Melodee sets none; Purist
+    // lays the steps out as `song` before playing it (model/stock_song.h).
+    struct StockSong {
+        static constexpr unsigned most = 256;
+        bool on = false;
+        uint16_t count = 0;
+        std::array<uint8_t, most> steps {};
+        std::array<uint32_t, pattern_count / 32> from_song {};
+        bool made_from_song(unsigned p) const { return (from_song[(p % pattern_count) / 32] >> (p % 32)) & 1; }
+        bool operator==(const StockSong& o) const {
+            if (on != o.on || count != o.count || from_song != o.from_song) return false;
+            for (unsigned n = 0; n < count; ++n) if (steps[n] != o.steps[n]) return false;
+            return true;
+        }
+    };
+    StockSong stock_song {};
     MasterComp compressor {};  // Shift + Pad 5 (parity phase 7)
     Song song {};              // (Motion is each pattern's own since roadmap P1: Pattern::motion)
     std::array<Bus, bus_count> buses {};

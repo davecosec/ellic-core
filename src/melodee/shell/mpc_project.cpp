@@ -92,6 +92,25 @@ int step_value(const juce::var& step, const char* key, int fallback) {
     return fallback;
 }
 
+// A sequence's tempo changes (seqEventList: type 0 events of Tempo, automation parameter 40962, the BPM as
+// (BPM - 20) / 979), into the pattern's, by tick. The stock app writes one at each step's start of a sequence its Song
+// was exported to.
+void read_tempos(const juce::var& sequence, Pattern& pattern) {
+    pattern.tempos.clear();
+    const auto* events = sequence["seqEventList"]["events"].getArray();
+    if (!events) return;
+    for (const auto& event : *events) {
+        if (integer(event, "type", -1) != 0 || integer(event["automation"], "parameter") != mpc_tempo_parameter) continue;
+        PatternTempo s;
+        s.tick = uint32_t(std::lround(std::max(0.0, number(event, "time")) / mpc_ticks_per_tick));
+        s.tempo = uint16_t(std::clamp<long>(std::lround((20 + number(event["automation"], "value") * 979) * 10), 300, 3000));
+        if (s.tick >= pattern.length || pattern.tempos.size() >= max_pattern_tempos) continue;
+        if (!pattern.tempos.empty() && pattern.tempos.back().tick == s.tick) pattern.tempos.back() = s;
+        else pattern.tempos.push_back(s);
+    }
+    std::stable_sort(pattern.tempos.begin(), pattern.tempos.end(), [](const PatternTempo& a, const PatternTempo& b) { return a.tick < b.tick; });
+}
+
 // A sequence's name as its scene's: what the Name sheet can type (shell/name_entry.h), cut to the scene's length at
 // the last whole word that fits. A default name ("Sequence 01", or none) leaves the scene unnamed.
 void scene_name(const juce::String& text, Scene& scene) {
@@ -819,6 +838,7 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
                 const double strength = number(clip_of(*sequence, name)["eventList"]["quantisation"], "strength", 0);
                 pattern.feel.strength = uint8_t(std::clamp<long>(std::lround(strength * 100), 0, 100));
                 pattern.feel.swing = 75;
+                read_tempos(*sequence, pattern); // the stock app's tempo changes (a sequence made from its Song)
             }
         }
     }
@@ -908,6 +928,23 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
         }
     }
 
+    // The stock app's Song (Purist): the first song's steps as they are, a sequence not in the file too (it plays as
+    // an empty one); Purist lays them out itself (model/stock_song.h).
+    if (stock_steps) {
+        auto& s = project.stock_song;
+        s = {};
+        s.on = true;
+        const auto* songs = data["songs"].getArray();
+        const auto* items = songs && !songs->isEmpty() ? songs->getReference(0)["items"].getArray() : nullptr;
+        if (items)
+            for (const auto& item : *items) {
+                const int index = step_value(item, "sequenceIndex", -1);
+                if (index < 0 || index >= int(pattern_count) || s.count >= Project::StockSong::most) { ++report.steps_left_out; continue; }
+                s.steps[s.count++] = uint8_t(index);
+            }
+        report.song_steps = s.count;
+        return {};
+    }
     // The song: the first of the file's songs with steps (the MPC Sample's Song page edits one), laid out as Song's
     // clips, a marker a step, and the tempo lane for sequences of their own tempo (model/song_steps.h).
     const juce::var* song = nullptr;

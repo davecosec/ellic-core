@@ -68,6 +68,7 @@
 #include "melodee/model/smf.h"
 #include "melodee/model/lane_value.h"
 #include "melodee/model/scales.h"
+#include "melodee/model/stock_song.h"
 #include "melodee/shell/capture_ring.h"
 #include "melodee/shell/record_place.h"
 #include "melodee/engine/voice_tap.h"
@@ -12295,6 +12296,114 @@ void stock_sequencer() {
     std::puts("stock sequencer ok");
 }
 
+void stock_song() {
+    using namespace melodee::xpj;
+    // The stock run's song: A01 (2 bars, 120), A05 (never made: the settings' 2 bars at 128), A03 (1 bar, 120), A01,
+    // A02 (1 bar, 100), A02.
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    project->tracks[0].engine = EngineKind::Sampler;
+    project->seq_tempo = true;
+    project->tempo = 1200;
+    const unsigned bar = project->bar_ticks();
+    auto note = [](uint32_t tick, unsigned pad) { Event e; e.tick = tick; e.key = uint8_t(sampler_first_note + pad); e.length = 240; e.velocity = 127; return e; };
+    for (unsigned n = 0; n < 8; ++n) bank->at[0][n].length = 2 * bar;
+    bank->at[0][0].length = 2 * bar; bank->at[0][1].length = bar; bank->at[0][2].length = bar;
+    for (unsigned b = 0; b < 8; ++b) bank->at[0][0].add(note(960 * b, 0));
+    for (unsigned b = 0; b < 4; ++b) bank->at[0][1].add(note(960 * b, 2));
+    bank->at[0][2].add(note(0, 1));
+    project->pattern_tempo[0] = 1200; project->pattern_tempo[1] = 1000; project->pattern_tempo[2] = 1200;
+    auto& steps = project->stock_song;
+    steps.on = true;
+    const uint8_t list[] {0, 4, 2, 0, 1, 1};
+    for (auto s : list) steps.steps[steps.count++] = s;
+    CHECK(stock_step_bar(*project, *bank, 0) == 0 && stock_step_bar(*project, *bank, 2) == 4 && stock_step_bar(*project, *bank, 6) == 9);
+    CHECK(stock_step_at(*project, *bank, 3) == 1 && stock_step_at(*project, *bank, 8) == 5 && stock_step_at(*project, *bank, 9) == -1);
+    CHECK(stock_song_lay(*project, *bank, 1280) == 6);
+    const Song& song = project->song;
+    CHECK(song.count == 6 && song.length() == 9 && song.clips[1].muted && song.clips[1].bars == 2 && !song.clips[2].muted);
+    CHECK(song.tempo.count == 4 && song.tempo.points[1].bar == 2 && song.tempo.points[1].tempo == 1280 && song.tempo.points[2].bar == 4
+          && song.tempo.points[3].bar == 7 && song.tempo.points[3].tempo == 1000);
+    project->seq_tempo = false; // BPM: GBL: one tempo, the project's
+    CHECK(stock_song_lay(*project, *bank, 1280) == 6 && project->song.tempo.empty());
+    project->seq_tempo = true;
+    // Export > Sequence: the lowest free number, notes end to end, a tempo change at each step's start.
+    CHECK(stock_song_target(*project, *bank) == 3);
+    std::array<Pattern, track_count> made;
+    bool cut = true;
+    CHECK(stock_song_sequence(*project, *bank, 1280, made, cut) && !cut);
+    const Pattern& m = made[0];
+    CHECK(m.length == 9 * bar && m.events.size() == 8 + 1 + 8 + 4 + 4);
+    CHECK(m.tempos.size() == 6 && m.tempos[1].tick == 2 * bar && m.tempos[1].tempo == 1280 && m.tempos[5].tick == 8 * bar && m.tempos[5].tempo == 1000);
+    CHECK(m.events[8].tick == 4 * bar && pattern_tempo_at(m, 7 * bar + 5) == 1000 && pattern_tempo_at(m, 0) == 1200);
+    // Through the project file.
+    bank->at[0][3] = m;
+    project->stock_song.from_song[0] |= 1u << 3;
+    auto back = std::make_unique<Project>();
+    auto back_bank = std::make_unique<PatternBank>();
+    CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
+    CHECK(back->stock_song == project->stock_song && back->stock_song.made_from_song(3) && back_bank->at[0][3].tempos == m.tempos);
+    // SAVE: the steps as the first song's items, the made sequence named after the song with its tempo events and the
+    // step marks in every clip, as the stock app's Export > Sequence writes them.
+    const std::string text =
+        "{\"version\": 31, \"data\": {\"tracks\": [{\"name\": \"Kit\", \"program\": {\"type\": 0}}, {\"name\": \"Out 1/2\", \"program\": {\"type\": 9}}],"
+        "\"sequences\": [{\"key\": 0, \"value\": {\"name\": \"Seq A01\", \"bpm\": 120.0, \"lengthBars\": 2, \"loopEndBar\": 2, \"lengthPulses\": 7680,"
+        "\"loopEndPulses\": 7680, \"trackClipMaps\": [[{\"key\": \"Kit\", \"value\": {\"eventList\": {\"events\": []}}}]]}}],"
+        "\"songs\": [{\"name\": \"(unnamed)\", \"ignoreTempo\": false, \"items\": [{\"item.sequenceIndex\": 0, \"item.repeats\": 1}]},"
+        "{\"name\": \"(unnamed)\", \"ignoreTempo\": false, \"items\": []}]}}";
+    Document d;
+    CHECK(parse(text, d).empty());
+    MpcProjectMap map;
+    map.tracks[0].json = 0; map.tracks[0].kit = true; map.tracks[0].name = "Kit";
+    for (unsigned pad = 0; pad < 4; ++pad) map.tracks[0].note[pad] = int16_t(36 + pad);
+    map.sequence[0] = 0;
+    auto before = std::make_unique<Project>(*project);
+    before->stock_song.count = 1;
+    before->stock_song.from_song = {};
+    auto before_bank = std::make_unique<PatternBank>(*bank);
+    before_bank->at[0][3] = Pattern {};
+    MpcSave saved;
+    save_into_mpc_project(d, map, *before, *before_bank, *project, *bank, saved, {}, {}, 128.0);
+    Value* data = d.root.find("data");
+    const auto& items = data->find("songs")->items[0].find("items")->items;
+    CHECK(items.size() == 6 && items[1].find("item.sequenceIndex")->text == "4" && items[5].find("item.repeats")->text == "1");
+    CHECK(data->find("songs")->items[1].find("items")->items.empty());
+    Value* seq = nullptr;
+    for (auto& s : data->find("sequences")->items) if (s.find("key")->integer() == 3) seq = s.find("value");
+    CHECK(seq && seq->find("name")->text == "From Song 1- (unnamed)" && seq->find("lengthBars")->text == "9" && seq->find("lengthPulses")->text == "34560");
+    const auto& tempos = seq->find("seqEventList")->find("events")->items;
+    CHECK(tempos.size() == 6 && tempos[1].find("time")->text == "7680" && tempos[1].find("type")->text == "0");
+    CHECK(tempos[0].find("automation")->find("value")->text == "0.10214504599571228" && tempos[0].find("automation")->find("parameter")->text == "40962");
+    CHECK(tempos[5].find("automation")->find("value")->text == "0.08171603828668595" && tempos[1].find("automation")->find("value")->text == "0.11031664907932282");
+    for (auto& c : seq->find("trackClipMaps")->items[0].items) {
+        const auto& events = c.find("value")->find("eventList")->find("events")->items;
+        CHECK(events.size() >= 12 && events[0].find("type")->text == "1" && events[1].find("type")->text == "2" && events[1].find("automation")->find("note")->text == "257");
+        CHECK(events[0].find("time")->text == "0");
+    }
+    const auto& drum = seq->find("trackClipMaps")->items[0].items[0].find("value")->find("eventList")->find("events")->items;
+    CHECK(drum.size() == 12 + 25 && drum[2].find("type")->text == "3");
+    { // Played: a pattern's own tempo changes while it leads under BPM per pattern; none of them, the project's.
+        auto p2 = std::make_unique<Project>();
+        auto b2 = std::make_unique<PatternBank>();
+        synth(p2->tracks[0], 0);
+        p2->tempo = 1200; p2->seq_tempo = true;
+        auto& seq = b2->at[0][0];
+        seq.length = 2 * 3840;
+        seq.tempos = {{0, 1200}, {3840, 600}};
+        EngineHost host;
+        host.load(*p2, *b2);
+        tones_for(host, *p2);
+        host.set_audio_format(44100, 384);
+        std::vector<int32_t> out(256);
+        host.send({Command::Type::Play});
+        for (int b = 0; b < 132300 / 128; ++b) host.render(out.data(), 128, 1); // a bar at 120 (2 s), then a second at 60
+        CHECK(std::abs(host.position_of(0) - 4800) <= 8);
+        host.send({Command::Type::Stop});
+        host.render(out.data(), 128, 1);
+    }
+    std::puts("stock song ok");
+}
+
 int main() {
     xpj_document_round_trip();
     xpj_upgrade_layout();
@@ -12302,6 +12411,7 @@ int main() {
     xpj_new_project_defaults();
     mpc_project_save_changes();
     stock_sequencer();
+    stock_song();
     stock_steps();
     stock_levels_and_chops();
     mpc_project_save_new_parts();

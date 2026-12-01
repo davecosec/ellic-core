@@ -277,7 +277,7 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
             const auto& pattern = patterns.at[t][p];
             bool plain = pattern.length == 16 * sixteenth_ticks && pattern.division == Division::Sixteenth && pattern.events.empty() &&
                          pattern.motion.empty() && pattern.lanes.empty() && pattern.feel == Feel {} && pattern.euclids.empty() &&
-                         pattern.punches.empty() && !pattern.program && pattern.free; // not written: an empty Free pattern of a bar
+                         pattern.punches.empty() && !pattern.program && pattern.free && pattern.tempos.empty(); // not written: an empty Free pattern of a bar
             if (plain) continue;
             at = w.begin("EVNT");
             w.u8(t); w.u8(p); w.u32(pattern.length); w.u8(unsigned(pattern.division));
@@ -380,6 +380,12 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
                     w.u8(t); w.u8(p); w.u16(f.groove_from);
                     w.end(at);
                 }
+            }
+            if (!pattern.tempos.empty()) { // its tempo changes (the stock app's sequence from a song, sample-purist's Purist): tick, tenths
+                at = w.begin("PTMP");
+                w.u8(t); w.u8(p); w.u16(unsigned(pattern.tempos.size()));
+                for (const auto& s : pattern.tempos) { w.u32(s.tick); w.u16(s.tempo); }
+                w.end(at);
             }
             if (pattern.program) { // a MIDI track's own program for it (P1-P16 also in TRAK's values, for older builds)
                 at = w.begin("PPRG");
@@ -812,6 +818,16 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
     if (project.stock_seq.on) {
         at = w.begin("SSEQ");
         w.u8(project.stock_seq.rec_quantize ? 1 : 0); w.u8(project.stock_seq.swing);
+        w.end(at);
+    }
+    // The stock app's Song (Project::stock_song, sample-purist's Purist): its steps' sequences, the patterns made from it.
+    // Melodee sets none, so its files have no SSNG; older builds skip it.
+    if (project.stock_song.on) {
+        at = w.begin("SSNG");
+        const auto& s = project.stock_song;
+        w.u16(s.count);
+        for (unsigned n = 0; n < s.count; ++n) w.u8(s.steps[n]);
+        for (auto bits : s.from_song) w.u32(bits);
         w.end(at);
     }
     // Kit pads' Fine Tune past Melodee's ±50 cents (an MPC project's, the stock app's to ±90): track, then pad and cents.
@@ -1259,6 +1275,26 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             float freq = 1, res = 0;
             std::memcpy(&freq, &bits[0], 4); std::memcpy(&res, &bits[1], 4);
             if (r.ok && freq >= 0 && freq <= 1 && res >= 0 && res <= 1) project->stock_knob = {true, freq, res};
+        } else if (name == "SSNG") { // the stock app's Song (sample-purist's Purist); without it none
+            auto& s = project->stock_song;
+            s = {};
+            const unsigned count = std::min<unsigned>(r.u16(), Project::StockSong::most);
+            for (unsigned n = 0; n < count && r.ok; ++n) s.steps[n] = uint8_t(r.u8() % pattern_count);
+            for (auto& bits : s.from_song) bits = r.u32();
+            if (r.ok) { s.on = true; s.count = uint16_t(count); }
+            else s = {};
+        } else if (name == "PTMP") { // a pattern's tempo changes (sample-purist's Purist); without it none
+            unsigned t = r.u8(), p = r.u8();
+            if (t >= track_count || p >= pattern_count) continue;
+            auto& pattern = patterns->at[t][p];
+            const unsigned count = std::min<unsigned>(r.u16(), max_pattern_tempos);
+            pattern.tempos.clear();
+            for (unsigned k = 0; k < count && r.ok; ++k) {
+                PatternTempo s;
+                s.tick = uint32_t(std::min<uint64_t>(ticks(r.u32()), max_pattern_ticks));
+                s.tempo = uint16_t(std::clamp(r.u16(), 300u, 3000u));
+                if (r.ok) pattern.tempos.push_back(s);
+            }
         } else if (name == "SSEQ") { // the stock app's sequencer values (sample-purist's Purist); without it none
             const unsigned quantize = r.u8(), swing = r.u8();
             if (r.ok) project->stock_seq = {true, quantize != 0, uint8_t(std::clamp(swing, 50u, 75u))};

@@ -257,6 +257,15 @@ inline std::vector<PatternPunch> heard_punches(const PunchSpan* spans, unsigned 
     return out;
 }
 
+// A tempo change inside a pattern, from its tick on (the stock MPC Sample's sequence made from a song keeps one at each
+// step's start: an .xpj sequence's seqEventList, sample-purist's Purist). Tenths of a BPM, as Project::tempo.
+struct PatternTempo {
+    uint32_t tick = 0;
+    uint16_t tempo = 1200;
+    bool operator==(const PatternTempo& o) const { return tick == o.tick && tempo == o.tempo; }
+};
+constexpr unsigned max_pattern_tempos = 256;
+
 struct Pattern {
     uint32_t length = 16 * sixteenth_ticks; // ticks
     Division division = Division::Sixteenth; // Q
@@ -273,6 +282,8 @@ struct Pattern {
     // a number of bars, Half or Double Seq, or a launch that gives it a length turn it off.
     bool free = true;
     RampPlan ramp_plan;                      // its ramps worked out for the audio thread (played_pattern())
+    // Its tempo changes, by tick (EngineHost plays them while it leads, under BPM per pattern); Melodee sets none.
+    std::vector<PatternTempo> tempos;
 
     unsigned q() const { return division_ticks(division); }
     // Steps of Q the pattern holds (a last part step counts).
@@ -283,7 +294,7 @@ struct Pattern {
     bool operator==(const Pattern& o) const {
         return length == o.length && division == o.division && events == o.events && motion == o.motion && lanes == o.lanes &&
                feel == o.feel && euclids == o.euclids && punches == o.punches && follow == o.follow && program == o.program &&
-               audio == o.audio && is_free() == o.is_free();
+               audio == o.audio && is_free() == o.is_free() && tempos == o.tempos;
     }
     bool operator!=(const Pattern& o) const { return !(*this == o); }
     // The first event at or after `tick`.
@@ -447,6 +458,16 @@ template <class Chosen> void time_correct(Pattern& p, Chosen&& chosen, unsigned 
 // second step of a straight Q late by the swing (50..75 %), then the shift added (ticks, -48..48).
 template <class Chosen> void stock_time_correct(Pattern& p, Chosen&& chosen, unsigned q, unsigned swing, int shift);
 void time_correct_all(Pattern& p, const std::array<uint64_t, 3>* keys, unsigned swing, int shift); // keys nullptr: every note
+
+// The tempo (tenths) a pattern's own changes give `at` ticks into it; 0 before the first or with none.
+inline unsigned pattern_tempo_at(const Pattern& pattern, uint32_t at) {
+    unsigned tempo = 0;
+    for (const auto& s : pattern.tempos) {
+        if (s.tick > at) break;
+        tempo = s.tempo;
+    }
+    return tempo;
+}
 
 } // namespace melodee
 

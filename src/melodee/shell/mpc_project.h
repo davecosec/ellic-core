@@ -56,6 +56,10 @@ struct MpcProjectMap {
     MpcProjectMap() { sequence.fill(-1); }
 };
 
+// An .xpj sequence's tempo change: a seqEventList event of type 0 whose automation has this parameter, its value the
+// BPM as (BPM - 20) / 979 in a float (the stock app's Song export writes one at each step's start).
+constexpr int mpc_tempo_parameter = 40962;
+
 bool is_mpc_project(const std::string& path);
 // An MPC file's text (an .xpj, .xty: gzip, or plain), and text as the gzip the MPC writes. Read and written whole:
 // never on the MIDI or audio thread.

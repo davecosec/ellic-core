@@ -273,7 +273,8 @@ void EngineHost::set_audio_format(double frames_a_second, uint64_t latency_frame
 void EngineHost::follow_tempo() {
     unsigned own = pattern_tempo[lead % pattern_count];
     // MIDI clock in leads; then the song's tempo lane while the song plays (roadmap P5); then BPM per pattern.
-    uint16_t now = uint16_t(ext_on && ext_tempo ? ext_tempo : song_mode && lane_tempo ? lane_tempo : seq_tempo && own ? own : global_tempo);
+    uint16_t now = uint16_t(ext_on && ext_tempo ? ext_tempo : song_mode && lane_tempo ? lane_tempo : !song_mode && pattern_lane ? pattern_lane
+                            : seq_tempo && own ? own : global_tempo);
     if (now == tempo) return;
     tempo = now;
     for (auto& s : slots) s.sampler.set_tempo(tempo);
@@ -288,6 +289,24 @@ void EngineHost::follow_lane() {
     } else {
         lane_tempo = 0;
     }
+    follow_tempo();
+}
+
+// The leading pattern's own tempo changes (Pattern::tempos), where it plays now, under BPM per pattern. Melodee's
+// patterns have none: its tempo stays as follow_tempo() has it.
+void EngineHost::follow_pattern_tempo() {
+    unsigned now = 0;
+    if (seq_tempo && !song_mode)
+        for (unsigned t = 0; t < track_count; ++t) {
+            const auto& slot = slots[t];
+            if (slot.silent || slot.pattern != lead || !patterns[t][slot.pattern]) continue;
+            const auto& pattern = *patterns[t][slot.pattern];
+            if (pattern.tempos.empty()) continue;
+            now = pattern_tempo_at(pattern, (tick_now - slot.start) % std::max<uint32_t>(pattern.length, 1));
+            break;
+        }
+    if (now == pattern_lane) return;
+    pattern_lane = uint16_t(now);
     follow_tempo();
 }
 
@@ -1195,6 +1214,7 @@ void EngineHost::apply(const Command& c) {
         if (scene_tempo) { global_tempo = scene_tempo; scene_tempo = 0; } // roadmap P5: a scene's, still waiting for its bar: with its patterns, below
         scene_mutes_now(); // and its mutes
         mutes_due(); // issue 40: and the hand's still waiting for their beat or bar
+        pattern_lane = 0; // a pattern's own tempo changes with it
         follow_lane(); // roadmap P5: the project's tempo again
         for (unsigned t = 0; t < track_count; ++t) {
             positions_now[t].store(-1, std::memory_order_relaxed);
@@ -2278,7 +2298,8 @@ void EngineHost::bar_start() {
     // The end of the song; played from past the loop's end (issue 60), the loop never comes round: it ends too.
     if ((rendering || !song.looping() || song_bar_now > song.loop_end) && !song_recording && song_bar_now >= std::max(song.length(), 1u)) {
         running = false;
-        if (rendering) render_out.tail(); // on until the mix falls silent
+        if (rendering && stock_song_tail) render_out.tail_for(uint32_t(uint64_t(stock_song_tail) * render_out.rate() / uint32_t(dsp::model_rate)), block_at);
+        else if (rendering) render_out.tail(); // on until the mix falls silent
         for (auto& s : slots) { for (auto& off : s.offs) if (off.key >= 0) { engine_note_off(s, off.key); off.key = -1; } s.held = {}; }
         drop_punches(); // no tick comes to end them
         return;
@@ -3249,6 +3270,7 @@ void EngineHost::tick() {
         for (unsigned t = 0; t < track_count; ++t)
             if (waits_on(t) && (tick_now >= wait_due[t] || wait_due[t] - tick_now > wait_grid[t])) mutes_due(int(t));
     if (song_mode && !song.tempo.empty()) follow_lane(); // roadmap P5: the tempo lane, this tick's tempo before its length
+    if (!song_mode) follow_pattern_tempo(); // a pattern's own tempo changes, likewise (Pattern::tempos)
     if (!song_mode) // roadmap P5: follow actions due on this tick, before the tick's notes (a launch waiting for its bar first)
         for (unsigned t = 0; t < track_count; ++t) {
             auto& slot = slots[t];
