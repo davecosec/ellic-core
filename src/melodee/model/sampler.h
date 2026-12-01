@@ -188,7 +188,7 @@ struct PadSound {
     static constexpr uint8_t no_stock_chop = 0xff;
     uint8_t stock_chop = no_stock_chop, stock_threshold = 65, stock_regions = 16;
     // The stock app's filter type 6, its one-pole high pass, which its Filter page shows as Off (an .xpj read for
-    // sample-purist's Purist, kept in PHP1): heard while the pad's filter stays Off, under SamplerEngine::set_stock().
+    // sample-purist's Purist, kept in PSTK): heard while the pad's filter stays Off, under SamplerEngine::set_stock().
     bool stock_hp1 = false;
     // Not through the stock app's Knob FX insert: the pad's own route past the drum track's submix (an .xpj's
     // mixable.audioRoute.destination other than 1: a pad Knob FX leaves out, or one Resample Pad made), for Purist.
