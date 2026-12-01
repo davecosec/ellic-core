@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/xpj_upgrade.h"
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -55,8 +56,9 @@ void stock_changes(Value& data, int64_t from) {
                     break;
                 }
         }
-    // Named by their place and listed in the stock app's order, as it loads any project.
-    stock_load(data);
+    // Named by their place and listed in the stock app's order, as it loads any project (the rest of its load, the
+    // samples' order and the loop crossfades, comes with stock_load after the upgrade).
+    load_sequences(data);
     if (tracks && tracks->is_array())
         for (auto& track : tracks->items) {
             Value* instruments = find_path(track, {"program", "drum", "instruments"});
@@ -285,6 +287,12 @@ std::vector<int64_t> stock_map_order(std::vector<int64_t> keys) {
 }
 
 bool stock_load(Value& data) {
+    bool changed = order_samples(data);
+    changed = stock_crossfades(data) || changed;
+    return load_sequences(data) || changed;
+}
+
+bool load_sequences(Value& data) {
     bool changed = false;
     if (Value* sequences = data.find("sequences"); sequences && sequences->is_array())
         for (auto& sequence : sequences->items) {
@@ -298,6 +306,49 @@ bool stock_load(Value& data) {
             if (name->text != text) { name->text = text; changed = true; }
         }
     return order_sequences(data) || changed;
+}
+
+bool order_samples(Value& data) {
+    Value* samples = data.find("samples");
+    if (!samples || !samples->is_array() || samples->items.size() < 2) return false;
+    auto key = [](const Value& entry) {
+        const Value* impl = entry.find("loadImpl");
+        const Value* name = entry.find("name");
+        std::string lower = name && name->is_string() ? name->text : std::string();
+        for (auto& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return std::make_pair(impl ? impl->integer() : 0, lower);
+    };
+    if (std::is_sorted(samples->items.begin(), samples->items.end(), [&](const Value& a, const Value& b) { return key(a) < key(b); })) return false;
+    std::stable_sort(samples->items.begin(), samples->items.end(), [&](const Value& a, const Value& b) { return key(a) < key(b); });
+    return true;
+}
+
+bool stock_crossfades(Value& data) {
+    Value* tracks = data.find("tracks");
+    if (!tracks || !tracks->is_array()) return false;
+    bool changed = false;
+    for (auto& track : tracks->items) {
+        Value* instruments = find_path(track, {"program", "drum", "instruments"});
+        if (!instruments || !instruments->is_array()) continue;
+        for (auto& instrument : instruments->items) {
+            Value* layers = instrument.find("layersv");
+            if (!layers || !layers->is_array()) continue;
+            for (auto& layer : layers->items) {
+                const Value* file = layer.find("sampleFile");
+                Value* slice = layer.find("sliceInfo");
+                Value* fade = slice ? slice->find("LoopCrossfadeLength") : nullptr;
+                if (!file || !file->is_string() || file->text.empty() || !fade || !fade->is_number()) continue;
+                const Value* start = slice->find("Start");
+                const Value* loop = slice->find("LoopStart");
+                const bool at_zero = (!start || start->integer() == 0) && (!loop || loop->integer() == 0);
+                const int64_t was = fade->integer();
+                if (was != 0 && was != -1) continue; // a length of its own (no MPC Sample page sets one): as it is
+                const int64_t now = at_zero ? -1 - was : 0;
+                if (now != was) { fade->set_integer(now); changed = true; }
+            }
+        }
+    }
+    return changed;
 }
 
 bool order_sequences(Value& data) {

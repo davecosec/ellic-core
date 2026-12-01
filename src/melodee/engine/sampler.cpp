@@ -236,7 +236,8 @@ void SamplerEngine::aim(Voice& v, const PadSound& sound, const SampleZone* zone,
     // The pad's filter, or 16 Levels' cutoff (Classic when the pad has none).
     PadFilter filter = sound.filter;
     float at = pad_amount(sound, SV::Cutoff);
-    if (v.levels_cutoff >= 0) { at = float(v.levels_cutoff); if (filter == PadFilter::Off) filter = PadFilter::Classic; }
+    if (v.levels_cutoff > 100) at = stock_level_cutoff(at, unsigned(v.levels_cutoff - stock_level_cutoff_base)); // the stock app's 16 Levels Filter: the pad's own filter, moved
+    else if (v.levels_cutoff >= 0) { at = float(v.levels_cutoff); if (filter == PadFilter::Off) filter = PadFilter::Classic; }
     const bool zone_filter = zone && zone->filter != PadFilter::Off && zone->cutoff > 0;
     if (zone_filter) filter = zone->filter;
     // Classic at the stock app's top Cutoff step with no Reso or Depth (every pad of a stock project, read with its
@@ -737,7 +738,7 @@ void SamplerEngine::note_on(int key, int velocity) {
         pedal_count = kept;
     }
     const int cutoff = (key >> 16) & 0x7f; // bits 16-22: a slice + 1 starts at bit 23 (model/sampler.h)
-    hit((key & 0xff) - int(sampler_first_note), velocity, int8_t(key >> 8), cutoff ? std::min(cutoff - 1, 100) : -1, note_slice(key));
+    hit((key & 0xff) - int(sampler_first_note), velocity, int8_t(key >> 8), cutoff ? std::min(cutoff - 1, stock_level_cutoff_base + 15) : -1, note_slice(key));
 }
 
 void SamplerEngine::play_pad(unsigned pad, int velocity, int semitones, int cutoff, int slice) { hit(int(pad), velocity, semitones, cutoff, slice); }

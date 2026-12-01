@@ -751,6 +751,21 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
             if (stepped(tr.pads[n])) { w.u8(n); for (auto s : tr.pads[n].steps) w.u8(s); }
         w.end(at);
     }
+    // The stock app's chop of each used pad that has one (PadSound::stock_chop, sample-purist's Purist): track, then pad,
+    // chopMode, chopThreshold and chopRegions. Melodee sets none, so its files have no PCHP; older builds skip it.
+    for (unsigned t = 0; t < track_count; ++t) {
+        const auto& tr = project.tracks[t];
+        unsigned chopped = 0;
+        for (const auto& pad : tr.pads) chopped += pad.used() && pad.stock_chop != PadSound::no_stock_chop;
+        if (!chopped) continue;
+        at = w.begin("PCHP");
+        w.u8(t); w.u8(chopped);
+        for (unsigned n = 0; n < sampler_pads; ++n) {
+            const auto& pad = tr.pads[n];
+            if (pad.used() && pad.stock_chop != PadSound::no_stock_chop) { w.u8(n); w.u8(pad.stock_chop); w.u8(pad.stock_threshold); w.u8(pad.stock_regions); }
+        }
+        w.end(at);
+    }
     // Kit pads' Fine Tune past Melodee's ±50 cents (an MPC project's, the stock app's to ±90): track, then pad and cents.
     // Older builds skip it and hold ±50, as every older file does.
     for (unsigned t = 0; t < track_count; ++t) {
@@ -1181,6 +1196,18 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
         } else if (name == "FLXP") { // the Flex Beat pad picked last (sample-purist's Purist); without it none
             const unsigned pad = r.u8();
             if (r.ok) project->flex.pad = uint8_t(pad <= 16 ? pad : 0);
+        } else if (name == "PCHP") { // the stock app's chop of the pads (sample-purist's Purist); without it none
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            const unsigned chopped = r.u8();
+            for (unsigned k = 0; k < chopped && r.ok; ++k) {
+                auto& pad = project->tracks[t].pads[r.u8() % sampler_pads];
+                const unsigned mode = r.u8(), threshold = r.u8(), regions = r.u8();
+                if (!r.ok) break;
+                pad.stock_chop = uint8_t(mode <= 2 ? mode : PadSound::no_stock_chop);
+                pad.stock_threshold = uint8_t(std::min(threshold, 100u));
+                pad.stock_regions = uint8_t(regions == 4 || regions == 8 ? regions : 16);
+            }
         } else if (name == "STPS") { // the stock app's steps (sample-purist's Purist); without it none
             unsigned t = r.u8();
             if (t >= track_count) continue;

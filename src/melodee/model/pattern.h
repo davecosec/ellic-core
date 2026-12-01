@@ -39,6 +39,10 @@ inline Division legacy_division(unsigned value) {
 }
 
 enum StepFlag : uint8_t { step_accent = 1, step_slide = 2, step_tie = 4, step_mute = 8 }; // step_mute: kept, not played (Roll)
+// A kit note played with the stock MPC Sample's 16 Levels Tune (sample-purist's Purist): its semitones are the .xpj
+// note's Tuning modifier, written on even at 0 (the pad of the sample's own pitch), as the stock app records it. Bit 6,
+// beside the bits above and Step PLAY's; Melodee sets none.
+constexpr uint8_t step_tuned = 64;
 
 // Step PLAY (Step Edit's SOUND cards): the way a kit or keygroup pad's sample plays for a note, kept in its flags'
 // bits 4-5: as the pad plays it (its Reverse, a slice's own), forward, reversed, or one or the other at each hit.

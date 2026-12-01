@@ -391,6 +391,17 @@ void read_pad(const juce::var& instrument, const juce::var& layer, unsigned slot
     }
 }
 
+// The stock app's chop of a pad (its instrument's chopProperties; PadSound::stock_chop): chopMode 0 Manual, 1 Threshold,
+// 2 Regions, chopThreshold 0-100, chopRegions 4, 8 or 16. Left as none when the instrument has no such block.
+void read_stock_chop(const juce::var& instrument, PadSound& pad) {
+    const auto& chop = instrument["chopProperties"];
+    if (!chop.isObject()) return;
+    const int mode = integer(chop, "chopMode"), regions = integer(chop, "chopRegions", 16);
+    pad.stock_chop = uint8_t(mode >= 0 && mode <= 2 ? mode : 0);
+    pad.stock_threshold = uint8_t(std::clamp(integer(chop, "chopThreshold", 65), 0, 100));
+    pad.stock_regions = uint8_t(regions == 4 || regions == 8 ? regions : 16);
+}
+
 // A track's clip in a sequence, by the track's name; void when it has none.
 const juce::var& clip_of(const juce::var& sequence, const juce::String& track) {
     const auto* maps = sequence["trackClipMaps"].getArray();
@@ -411,7 +422,9 @@ bool has_notes(const juce::var& clip) {
 
 // A kit track's clip. A note played on Chop's pads (the stock MPC Sample's Chop pad play) is its pad's note with the
 // slice in its Sample Slice modifier (the sixteenth): a slice hit (mpc_slice_hit()).
-unsigned read_notes(const juce::var& clip, const std::array<int, 128>& pad_of_note, bool slices_relative, Pattern& pattern) {
+// `stock` (stock_steps): a 16 Levels Filter note (its Cutoff modifier, the third) as the stock level it was played at
+// (model/scales.h stock_level_cutoff_base), and a Tuning modifier kept on at 0 (step_tuned).
+unsigned read_notes(const juce::var& clip, const std::array<int, 128>& pad_of_note, bool slices_relative, Pattern& pattern, bool stock = false) {
     unsigned added = 0;
     const auto* events = clip["eventList"]["events"].getArray();
     if (!events) return 0;
@@ -430,6 +443,9 @@ unsigned read_notes(const juce::var& clip, const std::array<int, 128>& pad_of_no
         e.chance = uint8_t(std::clamp(integer(note, "probability", 100), 0, 100));
         e.slice = mpc_slice_hit(flag(note, "modifierActiveState15"), number(note, "modifierValue15"), slices_relative);
         if (flag(note, "modifierActiveState0")) e.pitch = mpc_tune_semitones(number(note, "modifierValue0", 0.5)); // 16 Levels Tune
+        if (stock && flag(note, "modifierActiveState0")) e.flags |= step_tuned;
+        if (stock && flag(note, "modifierActiveState2")) // 16 Levels Filter: pad n at (8n - 1) / 127
+            e.cutoff = uint8_t(stock_level_cutoff_base + 1 + std::clamp<long>(std::lround((number(note, "modifierValue2") * 127 - 7) / 8), 0, 15));
         added += pattern.add(e);
     }
     return added;
@@ -735,7 +751,22 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
         for (int n = 0; n < std::min(instruments->size(), mpc_pads); ++n) {
             const auto& instrument = instruments->getReference(n);
             const auto& layer = sounding_layer(instrument);
-            if (layer.isVoid()) continue;
+            if (layer.isVoid()) {
+                // stock_steps: an empty pad's values as its instrument holds them, which a sample put on it starts from
+                const auto* layers = instrument["layersv"].getArray();
+                if (mapped && stock_steps && layers && !layers->isEmpty()) {
+                    auto& pad = mapped->pad[size_t(n)];
+                    pad.has_empty = true;
+                    pad.empty = PadSound {};
+                    read_pad(instrument, layers->getReference(0), 0, 1.0, pad.empty, false, true);
+                    pad.empty.sample = no_sample;
+                    pad.empty.start = pad.empty.end = pad.empty.loop_start = 0;
+                    pad.empty.link = mpc_link(number(instrument["simultPlayTargets"], "value0"), unsigned(n));
+                    pad.empty.offset = mpc_offset(number(layers->getReference(0), "offset"));
+                    read_stock_chop(instrument, pad.empty);
+                }
+                continue;
+            }
             bool missing = false;
             const bool layered = sounding_layers(instrument) > 1;
             int slot = layered ? samples.instrument(path + "#" + std::to_string(raw_index) + "." + std::to_string(n + 1),
@@ -747,6 +778,7 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             // Play page's Pad Link (another pad of its bank) and Offset (the layer's), as the stock MPC Sample 1.4 writes them.
             track.pads[size_t(n)].link = mpc_link(number(instrument["simultPlayTargets"], "value0"), unsigned(n));
             if (!layered) track.pads[size_t(n)].offset = mpc_offset(number(layer, "offset"));
+            if (stock_steps) read_stock_chop(instrument, track.pads[size_t(n)]);
             track.pads[size_t(n)].colour = track.pads[size_t(n)].kit_colour = colours[size_t(n)];
             if (mapped) {
                 auto& pad = mapped->pad[size_t(n)];
@@ -771,7 +803,7 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             auto& pattern = patterns.at[index][n];
             pattern.length = uint32_t(std::clamp<int64_t>(int64_t(number(*sequence, "lengthPulses", 3840) / mpc_ticks_per_tick), 1, project.max_length()));
             pattern.free = false; // the sequence's length, notes or not
-            report.notes += read_notes(clip_of(*sequence, name), pad_of_note, slices_relative, pattern);
+            report.notes += read_notes(clip_of(*sequence, name), pad_of_note, slices_relative, pattern, stock_steps);
         }
     }
     if (!used) return "Nothing to import";

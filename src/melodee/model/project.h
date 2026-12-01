@@ -348,6 +348,12 @@ struct Track {
     // (velocity 1..127, scale steps, semitones, cutoff 0..100); the pads between go evenly from one to the other.
     // Scale's are kept for older files but unused: it goes up the key from its root.
     std::array<std::array<int8_t, 2>, 4> levels_ends {{{8, 127}, {0, 15}, {-3, 12}, {0, 100}}};
+    // The stock MPC Sample's 16 Levels on a kit (sample-purist's Purist; model/scales.h stock_scales()): its scale for
+    // Tune and the pad that plays the sample's own pitch (0-15, pad 4 as the stock app has it); Velocity and Filter at
+    // its steps. no_stock_scale: Melodee's (the ends above). Not kept in a project file: the app sets it from its
+    // settings each time 16 Levels comes on.
+    static constexpr uint8_t no_stock_scale = 0xff;
+    uint8_t levels_scale = no_stock_scale, levels_origin = 3;
     // Chord: one pad, one chord from the scale (up to four notes).
     bool chord = false, chord_hold = false;
     uint8_t chord_type = 1, chord_voicing = 0, chord_invert = 0;

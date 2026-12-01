@@ -4,6 +4,7 @@
 #include "melodee/shell/mpc_effect_state.h"
 #include "melodee/shell/xpj_upgrade.h"
 #include "melodee/engine/sampler.h"
+#include "melodee/model/scales.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -126,7 +127,23 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
         // Under Loop Lock the stock app sets LoopStart to a Start it moves (1.4.0.8: 66 -> 3175 with Start 0 -> 3175);
         // an untouched pad keeps the LoopStart its file has.
         if (a.loop_lock && a.start != b.start) put(at(slice, {"LoopStart"}), frames(a.start));
+        // A layer whose Start or loop point is past 0 holds its loop crossfade at 0 in the stock app (xpj_upgrade.h
+        // stock_crossfades; 1.4.0.8 wrote A01's Start moved to 151 with 0 where its load had made -1).
+        if (a.start != b.start || a.loop_start != b.loop_start) {
+            const Value* start = at(slice, {"Start"});
+            const Value* loop = at(slice, {"LoopStart"});
+            Value* fade = at(slice, {"LoopCrossfadeLength"});
+            if (fade && fade->integer() == -1 && ((start && start->integer()) || (loop && loop->integer()))) fade->set_integer(0);
+        }
         if (a.reverse != b.reverse) put(layer->find("direction"), a.reverse ? 1 : 0);
+    }
+    // The stock app's chop type of the pad, its threshold and the last Regions count (chopProperties).
+    if (a.stock_chop != PadSound::no_stock_chop
+        && (a.stock_chop != b.stock_chop || a.stock_threshold != b.stock_threshold || a.stock_regions != b.stock_regions)) {
+        Value* chop = instrument.find("chopProperties");
+        put(at_key(chop, "chopMode"), a.stock_chop);
+        put(at_key(chop, "chopThreshold"), a.stock_threshold);
+        put(at_key(chop, "chopRegions"), a.stock_regions);
     }
     // Semi and Fine Tune: the stock app 1.4.0.8 writes them in the sounding layer, its coarseTune, fineTune and pitch
     // (their sum in floats: coarseTune -1 with fineTune 90 is -0.10000002384185791), the instrument's left as they were.
@@ -209,7 +226,8 @@ bool same_pad(const PadSound& a, const PadSound& b) {
         && a.decay_from_start == b.decay_from_start && a.filter == b.filter && a.cutoff == b.cutoff && a.resonance == b.resonance
         && a.filter_attack == b.filter_attack && a.filter_decay == b.filter_decay && a.filter_sustain == b.filter_sustain
         && a.filter_release == b.filter_release && a.filter_amount == b.filter_amount && a.warp == b.warp && a.beats == b.beats
-        && a.gain == b.gain && a.low_velocity == b.low_velocity && a.high_velocity == b.high_velocity && a.steps == b.steps;
+        && a.gain == b.gain && a.low_velocity == b.low_velocity && a.high_velocity == b.high_velocity && a.steps == b.steps
+        && a.stock_chop == b.stock_chop && a.stock_threshold == b.stock_threshold && a.stock_regions == b.stock_regions;
 }
 
 // The note events the importer read from a clip (mpc_project.cpp read_notes()): unmuted notes of a mapped pad inside
@@ -256,7 +274,8 @@ bool save_notes(Value& clip, const MpcProjectMap::Track& m, const Pattern& befor
         const int pad = int(e.key) - int(sampler_first_note);
         const int key = pad >= 0 && pad < int(MpcProjectMap::pads) ? m.note[size_t(pad)] : -1;
         if (key < 0) { all = false; continue; }
-        if (e.ratchet > 1 || e.condition != trig_always || e.cutoff || e.sample || e.flags) all = false; // kept as a plain note
+        const bool stock_cutoff = e.cutoff > stock_level_cutoff_base; // the stock app's 16 Levels Filter (model/scales.h)
+        if (e.ratchet > 1 || e.condition != trig_always || (e.cutoff && !stock_cutoff) || e.sample || (e.flags & ~step_tuned)) all = false; // kept as a plain note
         Value v = shape.root;
         put(v.find("time"), double(e.tick) * mpc_ticks);
         Value* note = v.find("note");
@@ -268,9 +287,14 @@ bool save_notes(Value& clip, const MpcProjectMap::Track& m, const Pattern& befor
             note->find("modifierValue15")->set_number(mpc_float((e.slice - 1) / 127.0));
             note->find("modifierActiveState15")->set_bool(true);
         }
-        if (e.pitch) { // 16 Levels Tune's: Tuning (coarse), 0.5 + semitones / 240
+        if (e.pitch || (e.flags & step_tuned)) { // 16 Levels Tune's: Tuning (coarse), 0.5 + semitones / 240
             note->find("modifierValue0")->set_number(mpc_tune_modifier(e.pitch));
             note->find("modifierActiveState0")->set_bool(true);
+        }
+        if (stock_cutoff) { // 16 Levels Filter's: Cutoff, pad n at (8n - 1) / 127, as the stock app records it
+            note->find("modifierValue2")->set_number(mpc_float(stock_cutoff_modifier(unsigned(e.cutoff - stock_level_cutoff_base - 1))));
+            note->find("modifierActiveState2")->set_bool(true);
+            note->find("EnumCerealisationWrapper(selectedModifierType)")->set_string("Cutoff");
         }
         kept.push_back(std::move(v));
     }
@@ -341,7 +365,8 @@ bool in_use(Value& data, const std::string& file) {
 // before goes into `replaced`. False when it cannot be (not a WAV file, no such pad).
 bool put_sample(Value& data, Value* program, Value* instruments, unsigned n, MpcProjectMap::Pad& pm, const Project& after,
                 const PadSound& pad, const std::function<uint32_t(const std::string&)>& frames,
-                const std::function<std::string(const std::string&)>& sample_name, std::vector<std::string>& replaced, MpcSave& report) {
+                const std::function<std::string(const std::string&)>& sample_name, std::vector<std::string>& replaced, MpcSave& report,
+                const std::function<double(const std::string&)>& seconds) {
     if (pad.sample >= sample_slots) return false;
     const std::string path = after.samples[pad.sample].path;
     if (path.empty() || !is_wav(path) || !instruments || n >= instruments->items.size()) return false;
@@ -363,11 +388,15 @@ bool put_sample(Value& data, Value* program, Value* instruments, unsigned n, Mpc
     const uint32_t length = pad.end || !frames ? 0 : frames(path); // a whole sample: its last frame, as the stock app writes it
     put(at_key(slice, "End"), pad.end ? double(pad.end) : length ? double(length - 1) : 0.0);
     put(at_key(slice, "LoopStart"), pad.loop_point()); // under Loop Lock the Start, as the stock app writes a pad's new sample
+    // loadImpl: 1 for a sample longer than 2.0 s, which the stock app streams from the card (all 127 of its own temp
+    // project's samples by their WAV files' lengths), else 0.
+    const double duration = seconds ? seconds(path) : frames ? frames(path) / 44100.0 : 3;
     auto add = [&](Value* list) {
         if (!list || !list->is_array() || lists(*list, name)) return;
         Value entry = parsed(sample_template);
         entry.find("name")->set_string(stem);
         entry.find("path")->set_string(name);
+        entry.find("loadImpl")->set_integer(duration > 2.0 ? 1 : 0);
         if (pad.own_tempo) entry.find("metadata")->find("tempo")->set_number(mpc_float(pad.own_tempo / 10.0));
         list->items.push_back(std::move(entry));
     };
@@ -472,7 +501,8 @@ template <class Fn> void each_insert(Value& data, const char* name, Fn fn) {
 void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Project& before, const PatternBank& before_patterns,
                            const Project& after, const PatternBank& after_patterns, MpcSave& report,
                            const std::function<uint32_t(const std::string&)>& frames,
-                           const std::function<std::string(const std::string&)>& sample_name, double new_sequence_bpm) {
+                           const std::function<std::string(const std::string&)>& sample_name, double new_sequence_bpm,
+                           const std::function<double(const std::string&)>& seconds) {
     Value* data = document.root.find("data");
     Value* tracks = data ? data->find("tracks") : nullptr;
     Value* sequences = data ? data->find("sequences") : nullptr;
@@ -510,7 +540,9 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
             auto& pm = m.pad[n];
             PadSound was = b.pads[n];
             if (a.pads[n].sample != b.pads[n].sample) { // a WAV file put on the pad: its layer and slice name it
-                if (!put_sample(*data, program, instruments, n, pm, after, a.pads[n], frames, sample_name, replaced, report)) { ++report.left_out; continue; }
+                // A pad that had none: compared with what its instrument held, so only what differs from that is written.
+                if (!b.pads[n].used() && pm.has_empty) was = pm.empty;
+                if (!put_sample(*data, program, instruments, n, pm, after, a.pads[n], frames, sample_name, replaced, report, seconds)) { ++report.left_out; continue; }
                 was.sample = a.pads[n].sample;
                 was.start = a.pads[n].start; was.end = a.pads[n].end; was.loop_start = a.pads[n].loop_start;
             }
@@ -589,8 +621,10 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
 
     // The sequences in the order the stock app writes them: it lists its map of every key at each write (1.4.0.8, seen
     // with a sequence made in projects of 13, 29 and 59), wherever a new one was made. Only when something was written.
-    if (report.pads || report.tracks || report.patterns || report.tempos || report.sequences || report.effects || !report.copy.empty())
+    if (report.pads || report.tracks || report.patterns || report.tempos || report.sequences || report.effects || !report.copy.empty()) {
         if (xpj::order_sequences(*data)) map_sequences(*data, map);
+        xpj::order_samples(*data);
+    }
 }
 
 std::string mpc_sample_name(const std::string& stem, const std::function<bool(const std::string&)>& taken) {

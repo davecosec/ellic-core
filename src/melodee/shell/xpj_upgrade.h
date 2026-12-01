@@ -53,11 +53,24 @@ std::vector<int64_t> stock_map_order(std::vector<int64_t> keys);
 // map kept from the load with the new key inserted would differ). False (untouched) when already so, or when the keys
 // are not distinct whole numbers.
 bool order_sequences(Value& data);
+// `data.samples` in the order the stock app writes them at every write: the samples it keeps in memory (loadImpl 0)
+// first, then the ones it streams (1), each by name, case aside (1.4.0.8: every one of its writes; the tracks'
+// programs' lists come in another order each run, which no rule here follows). False (untouched) when already so.
+bool order_samples(Value& data);
+// Each drum layer's sliceInfo.LoopCrossfadeLength as the stock app holds it once it has loaded a project (1.4.0.8, every
+// untouched layer of 14 upgrades and 9 more loads, 25,600 layers): a layer with a sample, its Start and LoopStart at 0,
+// gets the other of 0 and -1 (-1 less the value: loaded again, it comes back); one with either past 0 gets 0; a layer
+// with no sample, or a length other than 0 and -1, keeps its own. True when any changed.
+bool stock_crossfades(Value& data);
 // What the stock app does to every project it loads, of any version (1.4.0.8 on its own 1.4.0.8 files too): each
 // sequence named by its place, "Seq A01" to "Seq A16", then B (a user's name too), and the sequences listed in its
-// order (order_sequences). One it makes after the load is "Sequence NN" until the project is loaded again. True when
+// order (order_sequences); the samples list in its order (order_samples) and the layers' loop crossfades as it holds
+// them (stock_crossfades). One it makes after the load is "Sequence NN" until the project is loaded again. True when
 // anything changed.
 bool stock_load(Value& data);
+// Its sequences part alone: each named by its place and listed in its order (upgrade() does this much; the store then
+// runs stock_load). True when anything changed.
+bool load_sequences(Value& data);
 
 // What the stock app writes into every project it writes from its MIDI settings and platform (stock 1.4.0.8; sample-
 // purist reference/session-1/FINDINGS.md, "Start and New Project"): a track whose MIDI ports name a device takes the

@@ -182,6 +182,11 @@ struct PadSound {
     // The stock app's step of each StockValue (above), no_step none: set by an MPC project read for sample-purist's
     // Purist and by its Sample mode, kept in STPS.
     std::array<uint8_t, stock_values> steps {no_step, no_step, no_step, no_step, no_step, no_step, no_step, no_step, no_step, no_step, no_step};
+    // The stock app's chop of the pad (an .xpj instrument's chopProperties, read for sample-purist's Purist and set by
+    // its Chop, kept in PCHP): chopMode 0 Manual, 1 Threshold, 2 Regions (no_stock_chop: none read), chopThreshold
+    // 0-100 and chopRegions 4, 8 or 16 (the last Regions count, kept while another type is in use).
+    static constexpr uint8_t no_stock_chop = 0xff;
+    uint8_t stock_chop = no_stock_chop, stock_threshold = 65, stock_regions = 16;
     uint32_t loop_point() const { return loop_lock ? start : loop_start; }
     bool used() const { return sample != no_sample; }
     bool warped() const { return warp == warp_seq || warp >= warp_min; }
@@ -208,6 +213,19 @@ struct PadSound {
     }
 };
 static_assert(stock_values == 11, "PadSound::steps lists one no_step a StockValue");
+
+// The stock MPC Sample's 16 Levels Filter (model/scales.h levels_of() with Track::levels_scale): a level's cutoff, and a
+// note's Event::cutoff less one, past Melodee's 0..100 is the stock level stock_level_cutoff_base + n (pad n + 1),
+// which the note records as a Cutoff modifier: pad 1 7/127 .. pad 16 1, (8n + 7) / 127.
+constexpr int stock_level_cutoff_base = 101;
+inline double stock_cutoff_modifier(unsigned level) { return (8.0 * (level % 16) + 7.0) / 127.0; }
+// That modifier's cutoff on a pad of cutoff `own` (0..100): at 0.5 the pad's own, below it down to the bottom, above it
+// up to the top (Akai's guide: pads 1-8 from the minimum to the Cutoff, 9-16 from it to the maximum; the sound is not
+// measured against the stock app's).
+inline float stock_level_cutoff(float own, unsigned level) {
+    const double m = stock_cutoff_modifier(level);
+    return float(m < 0.5 ? own * m / 0.5 : own + (100.0 - own) * (m - 0.5) / 0.5);
+}
 
 // Melodee's value that StockValue k of a pad stands for.
 inline uint8_t& melodee_value(PadSound& p, StockValue k) {

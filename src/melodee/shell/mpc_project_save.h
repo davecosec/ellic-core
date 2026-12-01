@@ -39,10 +39,19 @@ struct MpcSave {
 // stock app's); none or "": the file's own name less its extension.
 // `new_sequence_bpm`: the tempo of a sequence made here whose pattern has no tempo of its own; the stock app gives a new
 // sequence its settings' default tempo (ProjectDefaults.defaultTempo). 0: the project's tempo.
+// `seconds`: a WAV file's length in seconds, for a new samples entry's loadImpl (1 past 2.0 s, which the stock app
+// streams from the card, else 0); none: `frames` at 44.1 kHz.
+// With stock_steps' values in the project and `map` (mpc_project.h): a sample put on a pad that had none is compared with
+// the values its instrument held (MpcProjectMap::Pad::empty), so only what differs from them is written; a pad's chop
+// type (PadSound::stock_chop) goes into its chopProperties; a 16 Levels Filter note gets its Cutoff modifier and a
+// Tune note marked step_tuned its Tuning modifier even at 0, as the stock app records them. A layer's loop crossfade
+// is set to 0 when its Start or loop point is written past 0, and the project's samples list is kept in the stock app's
+// order (xpj_upgrade.h order_samples) whenever something is written.
 void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Project& before, const PatternBank& before_patterns,
                            const Project& after, const PatternBank& after_patterns, MpcSave& report,
                            const std::function<uint32_t(const std::string&)>& frames = {},
-                           const std::function<std::string(const std::string&)>& sample_name = {}, double new_sequence_bpm = 0);
+                           const std::function<std::string(const std::string&)>& sample_name = {}, double new_sequence_bpm = 0,
+                           const std::function<double(const std::string&)>& seconds = {});
 
 // The name the stock app (1.4.0.8) gives a sample loaded onto a pad: `stem` (the file's name less its extension), or,
 // when `taken` says a sample file of that name is there already, `stem` with three digits added, the first number free

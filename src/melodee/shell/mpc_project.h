@@ -37,6 +37,10 @@ struct MpcProjectMap {
         int16_t instrument = -1, layer = -1; // data.tracks[json].program.drum.instruments[instrument].layersv[layer]
         double to_model = 1;                 // the layer's sliceInfo frames times this are the pad's frames
         bool layered = false;                // more than one layer: Melodee plays it as an instrument, its region its zones'
+        // A pad with no sample, read with stock_steps: the values its instrument holds (sample no_sample), which a sample
+        // put on it starts from in the stock app, and which SAVE compares it with.
+        bool has_empty = false;
+        PadSound empty {};
     };
     struct Track {
         int16_t json = -1;   // data.tracks[json]

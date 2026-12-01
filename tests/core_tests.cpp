@@ -10506,6 +10506,143 @@ void stock_steps() {
     CHECK(a02.find("synthSection")->find("filterData")->find("value0")->find("filterCutoff")->text == "0.4300000071525574"); // untouched
 }
 
+// The stock MPC Sample's 16 Levels, chop types, loop crossfades and samples order, and a sample put on an empty pad
+// (sample-purist reference/session-1/FINDINGS.md, "16 Levels, a sample on an empty pad, chopProperties and Extract").
+void stock_levels_and_chops() {
+    using namespace melodee::xpj;
+    // 16 Levels: the stock run's takes, pad 1 to 16.
+    CHECK(stock_scales().size() == 19 && stock_scale_named("Major Bebop") == 17 && stock_scale_named("Mixo") == -1);
+    auto tune = [](const char* scale) {
+        std::vector<int> out;
+        for (int pad = 0; pad < 16; ++pad) out.push_back(stock_scale_semitones(unsigned(stock_scale_named(scale)), pad - 3));
+        return out;
+    };
+    CHECK((tune("Major") == std::vector<int> {-5, -3, -1, 0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21}));
+    CHECK((tune("Pentatonic Major") == std::vector<int> {-8, -5, -3, 0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28}));
+    CHECK((tune("Blues") == std::vector<int> {-6, -5, -2, 0, 3, 5, 6, 7, 10, 12, 15, 17, 18, 19, 22, 24}));
+    CHECK((tune("Major Bebop") == std::vector<int> {-4, -3, -1, 0, 2, 4, 5, 7, 8, 9, 11, 12, 14, 16, 17, 19}));
+    CHECK((tune("Persian") == std::vector<int> {-6, -4, -1, 0, 1, 4, 5, 6, 8, 11, 12, 13, 16, 17, 18, 20}));
+    CHECK((tune("Chromatic") == std::vector<int> {-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}));
+    auto project = std::make_unique<Project>();
+    Track& kit = project->tracks[0];
+    kit.engine = EngineKind::Sampler;
+    kit.levels = true;
+    kit.levels_kind = uint8_t(LevelsKind::Tune);
+    CHECK(levels_of(*project, kit, 0).semitones == -3); // Melodee's ends while no stock scale
+    kit.levels_scale = uint8_t(stock_scale_named("Dorian"));
+    CHECK(levels_of(*project, kit, 0).semitones == -5 && levels_of(*project, kit, 3).semitones == 0 && levels_of(*project, kit, 15).semitones == 21);
+    kit.levels_kind = uint8_t(LevelsKind::Velocity);
+    CHECK(levels_of(*project, kit, 0).velocity == 7 && levels_of(*project, kit, 7).velocity == 63 && levels_of(*project, kit, 15).velocity == 127);
+    kit.levels_kind = uint8_t(LevelsKind::Filter);
+    CHECK(levels_of(*project, kit, 0).cutoff == stock_level_cutoff_base && levels_of(*project, kit, 15).cutoff == stock_level_cutoff_base + 15);
+    CHECK(stock_cutoff_modifier(0) == 7 / 127.0 && stock_cutoff_modifier(15) == 1.0);
+    CHECK(std::fabs(stock_level_cutoff(50, 15) - 100) < 1e-4f && stock_level_cutoff(50, 0) < 6 && stock_level_cutoff(50, 8) > 50);
+
+    // PCHP: a pad's chop type kept by a project file; Melodee's own files have none.
+    {
+        auto p = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        p->tracks[1].engine = EngineKind::Sampler;
+        p->tracks[1].pads[4].sample = 0;
+        const auto melodee_bytes = save_project(*p, *bank);
+        CHECK(std::search(melodee_bytes.begin(), melodee_bytes.end(), "PCHP", "PCHP" + 4) == melodee_bytes.end());
+        p->tracks[1].pads[4].stock_chop = 2; p->tracks[1].pads[4].stock_regions = 8; p->tracks[1].pads[4].stock_threshold = 30;
+        auto back = std::make_unique<Project>();
+        auto back_bank = std::make_unique<PatternBank>();
+        CHECK(load_project(save_project(*p, *bank), *back, *back_bank).empty());
+        const auto& pad = back->tracks[1].pads[4];
+        CHECK(pad.stock_chop == 2 && pad.stock_regions == 8 && pad.stock_threshold == 30 && back->tracks[1].pads[5].stock_chop == PadSound::no_stock_chop);
+    }
+
+    // A load: loop crossfades as the stock app holds them, the samples list in its order.
+    auto layer = [](const char* file, int start, int loop, int fade) {
+        return std::string("{\"sampleName\": \"x\", \"sampleFile\": \"") + file + "\", \"sliceInfo\": {\"Start\": " + std::to_string(start)
+            + ", \"End\": 100, \"LoopStart\": " + std::to_string(loop) + ", \"LoopCrossfadeLength\": " + std::to_string(fade) + "}}";
+    };
+    Document d;
+    CHECK(parse("ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\"data\": {\"samples\": [{\"name\": \"b long\", \"loadImpl\": 1}, "
+                "{\"name\": \"B short\", \"loadImpl\": 0}, {\"name\": \"a long\", \"loadImpl\": 1}, {\"name\": \"Minta\", \"loadImpl\": 0}, "
+                "{\"name\": \"MKitD\", \"loadImpl\": 0}], \"tracks\": [{\"name\": \"Drum 001\", \"program\": {\"drum\": {\"instruments\": [{\"layersv\": ["
+                + layer("a.wav", 0, 0, 0) + ", " + layer("b.wav", 0, 0, -1) + ", " + layer("c.wav", 0, 66, -1) + ", " + layer("", 0, 0, -1) + ", "
+                + layer("d.wav", 5, 5, 0) + ", " + layer("e.wav", 0, 0, 300) + "]}]}}}], \"sequences\": []}}", d).empty());
+    Value& data = *d.root.find("data");
+    CHECK(stock_load(data));
+    auto fade = [&](size_t n) { return data.find("tracks")->items[0].find("program")->find("drum")->find("instruments")->items[0]
+                                          .find("layersv")->items[n].find("sliceInfo")->find("LoopCrossfadeLength")->text; };
+    CHECK(fade(0) == "-1" && fade(1) == "0" && fade(2) == "0" && fade(3) == "-1" && fade(4) == "0" && fade(5) == "300");
+    std::vector<std::string> names;
+    for (const auto& s : data.find("samples")->items) names.push_back(s.find("name")->text);
+    CHECK((names == std::vector<std::string> {"B short", "Minta", "MKitD", "a long", "b long"}));
+    CHECK(stock_load(data) && fade(0) == "0" && fade(1) == "-1" && !order_samples(data)); // loaded again: back
+
+    // Written: a sample put on an empty pad against what its instrument held; a chop type; 16 Levels notes.
+    const std::string instrument = "{\"coarseTune\": 0, \"fineTune\": 0, \"monophonic\": true, \"mixable\": {\"volume\": 0.5, \"pan\": 0.25}, "
+        "\"triggerMode\": 0, \"synthSection\": {\"velocitySensitivity\": 0.4000000059604645, \"ampEnvelope\": {\"Attack\": {\"value0\": 0.25}, "
+        "\"Decay\": {\"value0\": 0.6000000238418579}, \"Sustain\": {\"value0\": 1.0}, \"Release\": {\"value0\": 0.0}}, \"filterEnvelope\": "
+        "{\"Attack\": {\"value0\": 0.125}, \"Decay\": {\"value0\": 0.375}, \"Sustain\": {\"value0\": 1.0}, \"Release\": {\"value0\": 0.0}}, "
+        "\"filterData\": {\"value0\": {\"filterType\": 3, \"filterCutoff\": 0.30000001192092896, \"filterResonance\": 0.0, "
+        "\"filterEnvelopeAmount\": 0.0}}}, \"chopProperties\": {\"version\": 1, \"chopMode\": 0, \"chopThreshold\": 65, \"chopMinSliceTime\": 100, "
+        "\"chopRegions\": 16}, \"layersv\": [{\"sampleName\": \"\", \"sampleFile\": \"\", \"coarseTune\": 0, \"fineTune\": 0, \"pitch\": 0.0, "
+        "\"offset\": 0, \"direction\": 0, \"sliceInfo\": {\"Start\": 0, \"End\": 0, \"LoopStart\": 0, \"LoopCrossfadeLength\": 0}}]}";
+    Document w;
+    CHECK(parse("ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\"data\": {\"samples\": [], \"tracks\": [{\"name\": \"Drum 001\", "
+                "\"program\": {\"type\": 0, \"samples\": [], \"drum\": {\"instruments\": [" + instrument + ", " + instrument + "]}}}], "
+                "\"sequences\": [{\"key\": 0, \"value\": {\"name\": \"Seq A01\", \"lengthPulses\": 7680, \"trackClipMaps\": [[{\"key\": "
+                "\"Drum 001\", \"value\": {\"eventList\": {\"events\": []}}}]]}}]}}", w).empty());
+    MpcProjectMap map;
+    map.tracks[0].json = 0; map.tracks[0].kit = true; map.tracks[0].name = "Drum 001";
+    map.tracks[0].note[0] = 36; map.tracks[0].note[1] = 37;
+    map.sequence[0] = 0;
+    map.tracks[0].pad[0].instrument = 0; map.tracks[0].pad[0].layer = 0;
+    PadSound held; // as the importer reads A02's instrument with stock_steps: its own values
+    held.sample = no_sample; held.level = 63; held.pan = -25; held.filter = PadFilter::Lpf4;
+    set_stock_step(held, StockValue::Attack, 32); set_stock_step(held, StockValue::Decay, 76);
+    set_stock_step(held, StockValue::VelSense, 51); set_stock_step(held, StockValue::Cutoff, 38);
+    set_stock_step(held, StockValue::FAttack, 16); set_stock_step(held, StockValue::FDecay, 48);
+    map.tracks[0].pad[1].has_empty = true; map.tracks[0].pad[1].empty = held;
+    auto before = std::make_unique<Project>();
+    auto patterns = std::make_unique<PatternBank>();
+    before->tracks[0].engine = EngineKind::Sampler;
+    before->tracks[0].pads[0].sample = 0;
+    patterns->at[0][0].length = 7680 / (960 / ticks_per_quarter);
+    std::snprintf(before->samples.edit(0).path, sizeof(SampleRef::path), "/card/a.wav");
+    std::snprintf(before->samples.edit(1).path, sizeof(SampleRef::path), "/card/PT Land.wav");
+    auto after = std::make_unique<Project>(*before);
+    auto after_patterns = std::make_unique<PatternBank>(*patterns);
+    PadSound landed = held; // the app's pad: its values, the envelopes at the Project Defaults
+    landed.sample = 1;
+    set_stock_step(landed, StockValue::Attack, 1); set_stock_step(landed, StockValue::Decay, 6);
+    set_stock_step(landed, StockValue::FAttack, 1); set_stock_step(landed, StockValue::FDecay, 6);
+    after->tracks[0].pads[1] = landed;
+    after->tracks[0].pads[0].stock_chop = 2; after->tracks[0].pads[0].stock_regions = 8; // Regions 8 on A01
+    Event filter_hit; filter_hit.tick = 0; filter_hit.key = uint8_t(sampler_first_note); filter_hit.velocity = 100;
+    filter_hit.cutoff = uint8_t(stock_level_cutoff_base + 1 + 7); // pad 8
+    Event tune_hit = filter_hit; tune_hit.tick = 24; tune_hit.cutoff = 0; tune_hit.flags = step_tuned; // pad 4: 0 semitones
+    after_patterns->at[0][0].add(filter_hit);
+    after_patterns->at[0][0].add(tune_hit);
+    MpcSave report;
+    save_into_mpc_project(w, map, *before, *patterns, *after, *after_patterns, report, [](const std::string&) { return 22050u; },
+                          {}, 0, [](const std::string&) { return 0.5; });
+    CHECK(report.left_out == 0);
+    const Value& ins = *w.root.find("data")->find("tracks")->items[0].find("program")->find("drum")->find("instruments");
+    const Value& a02 = ins.items[1];
+    CHECK(a02.find("layersv")->items[0].find("sampleFile")->text == "PT Land.wav" && a02.find("mixable")->find("volume")->text == "0.5");
+    CHECK(a02.find("synthSection")->find("filterData")->find("value0")->find("filterType")->text == "3"); // the instrument's, kept
+    CHECK(a02.find("synthSection")->find("ampEnvelope")->find("Attack")->find("value0")->text == "0.007874015718698502");
+    CHECK(a02.find("synthSection")->find("filterEnvelope")->find("Decay")->find("value0")->text == "0.04724409431219101");
+    CHECK(a02.find("synthSection")->find("velocitySensitivity")->text == "0.4000000059604645"); // untouched text
+    CHECK(ins.items[0].find("chopProperties")->find("chopMode")->text == "2" && ins.items[0].find("chopProperties")->find("chopRegions")->text == "8");
+    CHECK(w.root.find("data")->find("samples")->items[0].find("loadImpl")->text == "0");
+    const Value& events = *w.root.find("data")->find("sequences")->items[0].find("value")->find("trackClipMaps")->items[0].items[0]
+                               .find("value")->find("eventList")->find("events");
+    CHECK(events.items.size() == 2);
+    const Value& f = *events.items[0].find("note");
+    CHECK(f.find("modifierActiveState2")->kind == Value::Kind::True && f.find("modifierValue2")->text == "0.4960629940032959");
+    CHECK(f.find("EnumCerealisationWrapper(selectedModifierType)")->text == "Cutoff" && f.find("modifierActiveState0")->kind == Value::Kind::False);
+    const Value& t = *events.items[1].find("note");
+    CHECK(t.find("modifierActiveState0")->kind == Value::Kind::True && t.find("modifierValue0")->text == "0.5");
+}
+
 // An older MPC Sample project brought up to the stock app's layout (shell/xpj_upgrade.h): members in the schema's
 // order, versions, defaults, dropped members, and the stock app 1.4.0.8's own changes; untouched numbers keep text.
 void xpj_upgrade_layout() {
@@ -11953,6 +12090,7 @@ int main() {
     xpj_new_project_defaults();
     mpc_project_save_changes();
     stock_steps();
+    stock_levels_and_chops();
     mpc_project_save_new_parts();
     mpc_project_save_stock_facts();
     stock_flex_shapes();
