@@ -807,6 +807,13 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         w.u32(bits[0]); w.u32(bits[1]);
         w.end(at);
     }
+    // The stock app's sequencer values (Project::stock_seq, sample-purist's Purist): Rec Quant, Time Correct's swing.
+    // Melodee sets none, so its files have no SSEQ; older builds skip it.
+    if (project.stock_seq.on) {
+        at = w.begin("SSEQ");
+        w.u8(project.stock_seq.rec_quantize ? 1 : 0); w.u8(project.stock_seq.swing);
+        w.end(at);
+    }
     // Kit pads' Fine Tune past Melodee's ±50 cents (an MPC project's, the stock app's to ±90): track, then pad and cents.
     // Older builds skip it and hold ±50, as every older file does.
     for (unsigned t = 0; t < track_count; ++t) {
@@ -1252,6 +1259,9 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             float freq = 1, res = 0;
             std::memcpy(&freq, &bits[0], 4); std::memcpy(&res, &bits[1], 4);
             if (r.ok && freq >= 0 && freq <= 1 && res >= 0 && res <= 1) project->stock_knob = {true, freq, res};
+        } else if (name == "SSEQ") { // the stock app's sequencer values (sample-purist's Purist); without it none
+            const unsigned quantize = r.u8(), swing = r.u8();
+            if (r.ok) project->stock_seq = {true, quantize != 0, uint8_t(std::clamp(swing, 50u, 75u))};
         } else if (name == "PCHP") { // the stock app's chop of the pads (sample-purist's Purist); without it none
             unsigned t = r.u8();
             if (t >= track_count) continue;

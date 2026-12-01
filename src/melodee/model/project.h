@@ -425,8 +425,13 @@ constexpr TimeSignature time_signatures[] {
     {1, 4}, {2, 4}, {3, 4}, {4, 4}, {5, 4}, {6, 4}, {7, 4}, {8, 4}, {9, 4},
     {3, 8}, {5, 8}, {6, 8}, {7, 8}, {9, 8}, {11, 8}, {12, 8}, {13, 8}, {15, 8},
     {5, 16}, {7, 16}, {9, 16}, {11, 16}, {13, 16}, {15, 16},
+    {8, 8}, {10, 8}, // the stock MPC Sample's, after Melodee's own (sample-purist's Purist): a file's index stays put
 };
 constexpr unsigned time_signature_count = sizeof(time_signatures) / sizeof(time_signatures[0]);
+constexpr unsigned melodee_signature_count = 24; // the ones Melodee's cards offer (the stock app's two come after)
+// The stock MPC Sample's thirteen (Shift + K2 on its Sequence mode, in its order) as indices into time_signatures.
+constexpr uint8_t stock_signatures[] {1, 2, 3, 4, 5, 6, 11, 12, 24, 13, 25, 14, 15};
+constexpr unsigned stock_signature_count = sizeof(stock_signatures);
 constexpr unsigned common_time = 3; // 4/4
 constexpr unsigned bar_ticks_of(TimeSignature t) { return t.beats * ticks_per_quarter * 4 / t.unit; }
 
@@ -477,6 +482,11 @@ struct Project {
     // EngineHost::use_stock_pads() whether Knob FX is on or not, as the stock app plays it. Melodee sets none.
     struct StockKnob { bool on = false; float freq = 1.0f, res = 0.0f; };
     StockKnob stock_knob {};
+    // The stock app's project-wide sequencer values an .xpj keeps in data.quantiser (sample-purist's Purist, kept in
+    // SSEQ): Rec Quant on or off, and Time Correct's swing 50..75 % (its notes moved by Time Correct and its Note Repeat
+    // swung). Q is every pattern's division. Melodee sets none.
+    struct StockSeq { bool on = false, rec_quantize = false; uint8_t swing = 50; };
+    StockSeq stock_seq {};
     MasterComp compressor {};  // Shift + Pad 5 (parity phase 7)
     Song song {};              // (Motion is each pattern's own since roadmap P1: Pattern::motion)
     std::array<Bus, bus_count> buses {};

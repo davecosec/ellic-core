@@ -297,6 +297,12 @@ public:
     // the bar, One Shot for the bar. For an app replaying the stock app (sample-purist's Purist); called once, before
     // the first block is rendered (it makes the shapes' history).
     void use_stock_flex() { if (!stock_flex && !is_lean) stock_flex = std::make_unique<FlexShapes>(); }
+    // The stock app's Note Repeat (sample-purist's Purist): its hits on the pattern's grid, swung by Time Correct's
+    // swing and moved by its shift (Command Repeat 6 and 7), 75 % of a step long. Set once, before playing.
+    void use_stock_repeat() { stock_repeat = true; }
+    // The stock app's metronome (sample-purist's Purist): a 1 ms pulse, 1.0 on the bar's first beat and 0.6 on the
+    // others, times the level as its Metro Vol (hundredths v: 40 log10 v + 6 dB). Set once, before playing.
+    void use_stock_click() { stock_click = true; }
     // A kit's pads as the stock MPC Sample app plays them (engine/stock_pad.h, SamplerEngine::set_stock()), and the
     // stock app's Knob FX insert (Project::stock_knob) on each kit as it leaves its engine. For sample-purist's Purist;
     // called once, before the first block is rendered.
@@ -611,7 +617,8 @@ private:
     void load_state(const Project& project, bool keep_loops = false); // all but the patterns (keep_loops: the same project at a new rate)
     void run_late(Slot& slot, unsigned frames);       // a swung arp note, when its time comes
     void repeat_step(Slot& slot, int32_t length);     // Note Repeat: every pad held, together
-    void arp_write(unsigned t, Slot& slot, int key, int velocity, unsigned rate, unsigned gate); // Seq Record: a repeat into the pattern
+    void arp_write(unsigned t, Slot& slot, int key, int velocity, unsigned rate, unsigned gate, int32_t offset = 0); // Seq Record: a repeat into the pattern
+    void stock_repeat_tick(unsigned t, Slot& slot, unsigned rate);
     bool clock_free(const Slot& slot) const;          // no other track repeats or arpeggiates on the shared clock
     bool arp_live() const;                            // keys held under Note Repeat or the arp, or a swung step to come
     unsigned next_late() const;                       // frames to the next swung step (~0u: none)
@@ -964,6 +971,12 @@ private:
     void start_flex();
     std::atomic<unsigned> flex_now {0};
     std::unique_ptr<FlexShapes> stock_flex; // use_stock_flex(): the stock app's shapes in place of `flex`
+    bool stock_repeat = false;               // use_stock_repeat()
+    bool stock_click = false;                // use_stock_click()
+    float click_accent = 1.0f;               // its pulse's height on this beat
+    unsigned click_pulse = 0;                // its frames still to come
+    uint8_t repeat_swing = 50;               // its swing, 50..75
+    int16_t repeat_shift = 0;                // its shift, ticks
     bool stock_pads = false;                // use_stock_pads()
     Project::StockKnob stock_knob {};       // the project's, under use_stock_pads()
     float stock_knob_rate = 0;              // the rate its filters were set for

@@ -814,6 +814,12 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             pattern.length = uint32_t(std::clamp<int64_t>(int64_t(number(*sequence, "lengthPulses", 3840) / mpc_ticks_per_tick), 1, project.max_length()));
             pattern.free = false; // the sequence's length, notes or not
             report.notes += read_notes(clip_of(*sequence, name), pad_of_note, slices_relative, pattern, stock_steps);
+            // The stock app's RT Swing (Purist): the clip's quantisation strength, played at 1/16 with 75 % swing.
+            if (stock_steps) {
+                const double strength = number(clip_of(*sequence, name)["eventList"]["quantisation"], "strength", 0);
+                pattern.feel.strength = uint8_t(std::clamp<long>(std::lround(strength * 100), 0, 100));
+                pattern.feel.swing = 75;
+            }
         }
     }
     if (!used) return "Nothing to import";
@@ -832,6 +838,19 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
     if (!master && sequences.count(current)) project.tempo = project.pattern_tempo[current];
     if (sequences.count(current))
         for (unsigned t = 0; t < used; ++t) project.tracks[t].pattern = uint8_t(current);
+    // The stock app's project-wide sequencer values (Purist): Q on every pattern, Rec Quant and Time Correct's swing.
+    if (stock_steps) {
+        const auto& q = data["quantiser"];
+        if (q.isObject()) {
+            const int division = integer(q, "timeDivision", 5) - 1; // 1/4 is 1, 1/8 3, 1/16 5, 1/32 7, triplets after each
+            if (division >= 0 && division < int(Division::SixtyFourth))
+                for (unsigned t = 0; t < track_count; ++t)
+                    for (unsigned n = 0; n < pattern_count; ++n) patterns.at[t][n].division = Division(division);
+            project.stock_seq.on = true;
+            project.stock_seq.rec_quantize = flag(q, "enabled");
+            project.stock_seq.swing = uint8_t(std::clamp<long>(std::lround(50 + 25 * number(q, "swingLevel", 0)), 50, 75));
+        }
+    }
     // Each sequence's own name, as Sequences shows it.
     for (const auto& [n, sequence] : sequences) scene_name((*sequence)["name"].toString(), project.scenes[n]);
     // Each sequence keeps its own number on every track, as the MPC plays it (model/scene_links.h).

@@ -12198,12 +12198,108 @@ void flex_beat_state() {
     CHECK(load_project(plain, *back, *back_bank).empty() && back->flex.pad == 0);
 }
 
+
+// The stock app's sequencer for sample-purist's Purist (reference/session-1/FINDINGS.md there, "The sequencer"): its
+// Time Correct, its RT Swing through the feel at a 1/16 grid, Step Edit's step of the nearest notes, and what SAVE
+// writes for the time signature, a length, RT Swing and the quantiser.
+void stock_sequencer() {
+    using namespace melodee::xpj;
+    { // Time Correct: the takes of the stock run, each on the last
+        Pattern p;
+        p.length = 7680;
+        Event a; a.key = 37; a.tick = 195; a.length = 156; a.velocity = 100;
+        Event b = a; b.tick = 2446;
+        p.add(a); p.add(b);
+        auto all = [](unsigned) { return true; };
+        auto ticks = [&] { return std::vector<uint32_t> {p.events[0].tick, p.events[1].tick}; };
+        stock_time_correct(p, all, 240, 50, 0);
+        CHECK((ticks() == std::vector<uint32_t> {240, 2400}));
+        stock_time_correct(p, all, 240, 75, 0);
+        CHECK((ticks() == std::vector<uint32_t> {360, 2400}));
+        stock_time_correct(p, all, 240, 50, 48);
+        CHECK((ticks() == std::vector<uint32_t> {288, 2448}));
+        stock_time_correct(p, all, 480, 50, -48);
+        CHECK((ticks() == std::vector<uint32_t> {432, 2352}));
+    }
+    { // RT Swing (the drum clip's strength) at 1/16 whatever Q is: the onsets of the stock takes t3-t6
+        set_feel_grid(sixteenth_ticks);
+        const unsigned offsets[] {0, 60, 120, 180, 240, 300, 360, 420};
+        const struct { unsigned strength; unsigned at[8]; } takes[] {
+            {100, {0, 0, 360, 360, 360, 360, 480, 480}}, {50, {0, 30, 240, 270, 300, 330, 420, 450}}, {25, {0, 45, 180, 0, 0, 0, 0, 0}}};
+        for (const auto& take : takes) {
+            Pattern p;
+            p.length = 7680;
+            p.division = Division::Eighth; // Q does not move the grid
+            p.feel.strength = uint8_t(take.strength); p.feel.swing = 75;
+            for (unsigned k = 0; k < 8; ++k) { Event e; e.key = 36; e.tick = 960 * k + offsets[k]; e.length = 240; e.velocity = 127; p.add(e); }
+            const Pattern heard = feel_pattern(p);
+            for (unsigned k = 0; k < (take.strength == 25 ? 3u : 8u); ++k) CHECK(heard.events[k].tick == 960 * k + take.at[k]);
+        }
+        set_feel_grid(0);
+    }
+    { // Step Edit's step: the notes nearest it, half a step either side
+        Pattern p;
+        p.length = 7680;
+        Event e; e.key = 38; e.tick = 5880; e.length = 240; e.velocity = 95;
+        p.add(e);
+        CHECK(step_events(p, 24, true).count == 0 && step_events(p, 25, true).count == 1);
+        CHECK(step_events(p, 24).count == 1 && step_events(p, 25).count == 0); // Melodee's: the step it starts in
+    }
+    { // SAVE: 12/8, a sequence twice as long, RT Swing 76 %, Q 1/8, Rec Quant on, Time Correct's swing 75 %
+        const std::string text =
+            "{\"version\": 31, \"data\": {\"tracks\": [{\"name\": \"Kit\", \"volume\": 1.0, \"program\": {\"type\": 0, \"mixable\": {\"volume\": 0.7}}}],"
+            "\"quantiser\": {\"enabled\": false, \"timeDivision\": 5, \"swingLevel\": 0.0},"
+            "\"sequences\": [{\"key\": 0, \"value\": {\"name\": \"Seq A01\", \"bpm\": 120.0, \"lengthBars\": 1, \"loopEndBar\": 1,"
+            "\"timeSignatureTrack\": {\"timeSignatures\": [{\"beatsPerBar\": 4, \"beatLength\": 960, \"barStart\": 0}]},"
+            "\"lengthPulses\": 3840, \"loopEndPulses\": 3840, \"trackClipMaps\": [[{\"key\": \"Kit\", \"value\": {\"endPulses\": 3840,"
+            "\"loopEndPulses\": 3840, \"eventList\": {\"events\": [], \"quantisation\": {\"version\": 1, \"pulses\": 240, \"swing\": 0.5,"
+            "\"strength\": 0.0}}, \"timeSignatureList\": {\"timeSignatures\": [{\"beatsPerBar\": 4, \"beatLength\": 960, \"barStart\": 0}]}}},"
+            "{\"key\": \"Other\", \"value\": {\"endPulses\": 3840, \"loopEndPulses\": 3840, \"timeSignatureList\": {\"timeSignatures\":"
+            "[{\"beatsPerBar\": 4, \"beatLength\": 960, \"barStart\": 0}]}}}]]}}]}}";
+        Document d;
+        CHECK(parse(text, d).empty());
+        auto before = std::make_unique<Project>();
+        auto before_patterns = std::make_unique<PatternBank>();
+        before->tracks[0].engine = EngineKind::Sampler;
+        before->stock_seq.on = true;
+        before_patterns->at[0][0].length = 3840;
+        MpcProjectMap map;
+        map.tracks[0].json = 0; map.tracks[0].kit = true; map.tracks[0].name = "Kit";
+        map.sequence[0] = 0;
+        auto after = std::make_unique<Project>(*before);
+        auto after_patterns = std::make_unique<PatternBank>(*before_patterns);
+        after->signature = 15; // 12/8
+        after->stock_seq.rec_quantize = true; after->stock_seq.swing = 75;
+        auto& p = after_patterns->at[0][0];
+        p.length = 2 * after->bar_ticks();
+        p.feel.strength = 76; p.feel.swing = 75;
+        for (unsigned n = 0; n < pattern_count; ++n) after_patterns->at[0][n].division = Division::Eighth;
+        MpcSave saved;
+        save_into_mpc_project(d, map, *before, *before_patterns, *after, *after_patterns, saved);
+        Value* data = d.root.find("data");
+        Value* seq = data->find("sequences")->items[0].find("value");
+        CHECK(seq->find("lengthBars")->text == "2" && seq->find("lengthPulses")->text == "11520" && seq->find("loopEndPulses")->text == "11520");
+        CHECK(seq->find("timeSignatureTrack")->find("timeSignatures")->items[0].find("beatsPerBar")->text == "12");
+        CHECK(seq->find("timeSignatureTrack")->find("timeSignatures")->items[0].find("beatLength")->text == "480");
+        for (auto& c : seq->find("trackClipMaps")->items[0].items) {
+            CHECK(c.find("value")->find("endPulses")->text == "11520" && c.find("value")->find("loopEndPulses")->text == "11520");
+            CHECK(c.find("value")->find("timeSignatureList")->find("timeSignatures")->items[0].find("beatLength")->text == "480");
+        }
+        CHECK(seq->find("trackClipMaps")->items[0].items[0].find("value")->find("eventList")->find("quantisation")->find("strength")->text == "0.7599999904632568");
+        Value* q = data->find("quantiser");
+        CHECK(q->find("timeDivision")->text == "3" && q->find("enabled")->kind == Value::Kind::True && q->find("swingLevel")->text == "1.0");
+    }
+    CHECK(time_signatures[stock_signatures[8]].beats == 8 && time_signatures[stock_signatures[10]].beats == 10 && stock_signature_count == 13);
+    std::puts("stock sequencer ok");
+}
+
 int main() {
     xpj_document_round_trip();
     xpj_upgrade_layout();
     xpj_stock_writes();
     xpj_new_project_defaults();
     mpc_project_save_changes();
+    stock_sequencer();
     stock_steps();
     stock_levels_and_chops();
     mpc_project_save_new_parts();

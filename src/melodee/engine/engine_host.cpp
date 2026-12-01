@@ -802,6 +802,8 @@ void EngineHost::apply(const Command& c) {
             break;
         case 2: r.rate = unsigned(c.value) % arp_rates; break;
         case 5: r.pressure_velocity = c.value != 0; break;
+        case 6: repeat_swing = uint8_t(std::clamp<int>(c.value, 50, 75)); break; // the stock app's (use_stock_repeat())
+        case 7: repeat_shift = int16_t(std::clamp<int>(c.value, -480, 480)); break;
         }
         break;
     }
@@ -2439,6 +2441,7 @@ void EngineHost::arp_tick() {
         auto& r = slot.repeat;
         if (!r.on || !r.count || !slot.engine) continue;
         unsigned rate = arp_rate_ticks(r.rate);
+        if (stock_repeat) { stock_repeat_tick(t, slot, rate); continue; }
         if (arp_ticks % rate) continue;
         if (song_recording && running && !count_left && !slot.silent) // Seq Record: each repeat goes into the pattern as a note
             for (unsigned n = 0; n < r.count; ++n) arp_write(t, slot, r.keys[n], r.velocity_of(n), rate, NoteRepeat::gate);
@@ -2465,12 +2468,35 @@ void EngineHost::arp_tick() {
     ++arp_ticks;
 }
 
+// The stock app's Note Repeat (use_stock_repeat(), sample-purist's Purist): a hit on each step of the rate counted
+// from the pattern's start, every second step of a straight rate late by Time Correct's swing, every hit moved by its
+// shift (early too), each 75 % of a step long; one falling inside this arp tick plays (and is written) where it falls.
+void EngineHost::stock_repeat_tick(unsigned t, Slot& slot, unsigned rate) {
+    auto& r = slot.repeat;
+    const int64_t step = int64_t(rate) * arp_tick_ticks, shift = repeat_shift;
+    const int64_t now = int64_t(int32_t(arp_origin + arp_ticks * arp_tick_ticks - slot.start)); // the arp's clock in the sequencer's ticks
+    const double late = arp_rate_triplet(r.rate) ? 0 : double(step) * (double(repeat_swing) - 50) / 50;
+    auto floor_div = [](int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); };
+    int64_t hit = -1;
+    for (int64_t s = floor_div(now - shift - int64_t(late) - step, step); s <= floor_div(now - shift, step) + 1 && hit < 0; ++s) {
+        const int64_t at = s * step + ((s & 1) ? int64_t(late + 0.5) : 0) + shift;
+        if (at >= now && at < now + int64_t(arp_tick_ticks)) hit = at - now;
+    }
+    if (hit < 0) return;
+    constexpr unsigned gate = 75;
+    if (song_recording && running && !count_left && !slot.silent)
+        for (unsigned n = 0; n < r.count; ++n) arp_write(t, slot, r.keys[n], r.velocity_of(n), rate, gate, int32_t(hit));
+    const auto length = std::max<int32_t>(64, int32_t(arp_tick_length() * rate * gate / 100.0));
+    if (hit > 0) { slot.repeat_late = int32_t(arp_tick_length() * double(hit) / arp_tick_ticks); slot.repeat_length = length; return; }
+    repeat_step(slot, length);
+}
+
 // Seq Record: an arp or Note Repeat note written into the track's pattern at the step it plays, counted as tick()
 // counts it: from where the pattern started (a clip's start may lie before tick 0), in an editor's loop, or round
-// its kit lane's own.
-void EngineHost::arp_write(unsigned t, Slot& slot, int key, int velocity, unsigned rate, unsigned gate) {
+// its kit lane's own. `offset`: ticks after the arp's tick it plays at.
+void EngineHost::arp_write(unsigned t, Slot& slot, int key, int velocity, unsigned rate, unsigned gate, int32_t offset) {
     const auto& p = *patterns[t][slot.pattern];
-    const int64_t elapsed = int32_t(arp_origin + arp_ticks * arp_tick_ticks - slot.start); // the arp's clock in the sequencer's ticks
+    const int64_t elapsed = int32_t(arp_origin + arp_ticks * arp_tick_ticks - slot.start) + int64_t(offset); // the arp's clock in the sequencer's ticks
     auto in = [&](uint32_t loop) { int64_t n = elapsed % int64_t(loop); return uint32_t(n < 0 ? n + int64_t(loop) : n); };
     const uint32_t length = std::max<uint32_t>(p.length, 1), lane = p.lane_length(unsigned(key) & 0xff);
     uint32_t at = in(length), from = 0, span = 0, loop = length, end = length, base = 0;
@@ -3174,6 +3200,7 @@ void EngineHost::tick() {
         if (done % beat == 0) {
             click_env = 1; click_phase = 0; click_wait = pdc.total; // as late as what it counts (roadmap P4)
             click_step = (done == 0 ? 1568.0f : 1046.0f) / dsp::sample_rate();
+            click_accent = done == 0 ? 1.0f : 0.6f; click_pulse = stock_click ? unsigned(std::lround(dsp::sample_rate() / 1000.0)) : 0;
             click_fall = std::pow(0.9985f, dsp::model_rate / dsp::sample_rate());
             count_beat.store(done / beat + 1, std::memory_order_relaxed);
         }
@@ -3203,6 +3230,7 @@ void EngineHost::tick() {
     if (click && tick_now % beat == 0) {
         click_env = 1; click_phase = 0; click_wait = pdc.total; // as late as what it counts (roadmap P4)
         click_step = (tick_now % bar == 0 ? 1568.0f : 1046.0f) / dsp::sample_rate();
+        click_accent = tick_now % bar == 0 ? 1.0f : 0.6f; click_pulse = stock_click ? unsigned(std::lround(dsp::sample_rate() / 1000.0)) : 0;
         click_fall = std::pow(0.9985f, dsp::model_rate / dsp::sample_rate());
     }
     // A pattern render ends after its ticks, on the frame.
@@ -4193,7 +4221,14 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     float peak = 0, out_l = meter_from(out_levels[0]), out_r = meter_from(out_levels[1]);
     for (unsigned f = 0; f < frames; ++f) {
         if (click_wait) --click_wait;
-        else if (click_env > 0.0005f) { // a short blip on top of the mix
+        else if (stock_click) { // the stock app's: a millisecond's pulse, 0.6 off the bar's first beat, its level as Volume's dB (40 log10 v + 6)
+            if (click_pulse) {
+                const float pulse = click_accent * 1.9952623f * click_level * click_level;
+                master_l[f] += pulse; master_r[f] += pulse;
+                --click_pulse;
+            }
+            click_env = 0;
+        } else if (click_env > 0.0005f) { // a short blip on top of the mix
             float blip = std::sin(2 * dsp::pi * click_phase) * click_env * click_level * 0.5f;
             click_phase += click_step; click_phase -= std::floor(click_phase);
             click_env *= click_fall;

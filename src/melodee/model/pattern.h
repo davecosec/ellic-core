@@ -7,6 +7,7 @@
 #include "melodee/model/trig.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -406,6 +407,10 @@ Pattern played_pattern(const Pattern& p, unsigned speed);
 // Roadmap P1, the feel: the pattern as the audio thread plays it (its notes moved and their velocities scaled as its
 // Feel says; the same pattern when plain), and a groove taken from a pattern's notes (none when it has none).
 Pattern feel_pattern(const Pattern& p);
+// The step a feel's strength draws notes toward, in ticks; 0 (Melodee's) the pattern's Q. sample-purist's Purist sets
+// a sixteenth, as the stock app's RT Swing plays at 1/16 whatever Q is. Set once at the start, before any playing.
+void set_feel_grid(unsigned ticks);
+unsigned feel_grid();
 // Time Correct's APPLY (issue 55): the notes moved and their velocities set as feel_pattern() plays them, and the
 // feel back to plain, so the pattern sounds the same and Roll and Step Edit show the notes where they play. Notes
 // hidden past the pattern's end (or their kit lane's own) stay as written. Motion and note lengths are not moved.
@@ -413,8 +418,10 @@ void apply_feel(Pattern& p);
 void groove_of(const Pattern& source, Feel& feel);
 
 // The events starting in step `step` of a pattern's Q: events[first, first + count) (Step Edit lists them).
+// `centred`: the events nearest the step instead, from half a step before it (the stock app's Step Edit), a half step
+// going to the later one.
 struct StepEvents { size_t first = 0; unsigned count = 0; };
-StepEvents step_events(const Pattern& pattern, unsigned step);
+StepEvents step_events(const Pattern& pattern, unsigned step, bool centred = false);
 
 // Edits of a whole pattern (Shift + Pad 2, 3, 6, 7 and Time Correct). Each
 // keeps the pattern's notes in order; two notes landing on the same tick
@@ -435,11 +442,34 @@ uint32_t quantise_tick(const Pattern& p, uint32_t tick, unsigned grid);
 // moved by shift ticks (wrapping inside the pattern, or the note's kit lane
 // of its own length; a note hidden past either's end stays as it is).
 template <class Chosen> void time_correct(Pattern& p, Chosen&& chosen, unsigned swing, int shift);
+// The stock MPC Sample's Time Correct (sample-purist reference/session-1/FINDINGS.md, "The sequencer"): each chosen
+// note to the step of `q` nearest it with the shift taken off (a half step to the later), that step's place, every
+// second step of a straight Q late by the swing (50..75 %), then the shift added (ticks, -48..48).
+template <class Chosen> void stock_time_correct(Pattern& p, Chosen&& chosen, unsigned q, unsigned swing, int shift);
 void time_correct_all(Pattern& p, const std::array<uint64_t, 3>* keys, unsigned swing, int shift); // keys nullptr: every note
 
 } // namespace melodee
 
 namespace melodee {
+template <class Chosen> void stock_time_correct(Pattern& p, Chosen&& chosen, unsigned q, unsigned swing, int shift) {
+    q = std::max(q, 1u);
+    const bool triplet = (ticks_per_quarter * 4 / q) % 3 == 0;
+    const double late = triplet ? 0 : q * (double(std::clamp(swing, 50u, 75u)) - 50) / 50.0;
+    std::vector<Event> moved;
+    moved.reserve(p.events.size());
+    for (auto e : p.events) {
+        const int64_t loop = p.lane_length(e.key);
+        if (e.tick < loop && chosen(e.key)) {
+            const int64_t step = int64_t(std::floor((double(e.tick) - shift) / q + 0.5));
+            const int64_t at = step * int64_t(q) + (step % 2 ? int64_t(late + 0.5) : 0) + shift;
+            e.tick = uint32_t(((at % loop) + loop) % loop);
+        }
+        moved.push_back(e);
+    }
+    p.events.clear();
+    for (const auto& e : moved) p.add(e);
+}
+
 template <class Chosen> void time_correct(Pattern& p, Chosen&& chosen, unsigned swing, int shift) {
     unsigned q = p.q();
     double late = division_triplet(p.division) ? 0 : q * (double(swing) - 50) / 50.0;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/model/pattern.h"
+#include <atomic>
 #include <unordered_map>
 #include <cmath>
 
@@ -361,11 +362,18 @@ void apply_feel(Pattern& p) {
     p.feel = Feel {};
 }
 
+namespace {
+std::atomic<unsigned> feel_grid_ticks {0};
+}
+void set_feel_grid(unsigned ticks) { feel_grid_ticks.store(ticks, std::memory_order_relaxed); }
+unsigned feel_grid() { return feel_grid_ticks.load(std::memory_order_relaxed); }
+
 Pattern feel_pattern(const Pattern& p) {
     if (p.feel.plain()) return p;
     Pattern out = p;
     const auto& f = p.feel;
-    double q = p.q(), late = division_triplet(p.division) ? 0 : q * (double(std::clamp<unsigned>(f.swing, 50, 75)) - 50) / 50.0;
+    const unsigned grid = feel_grid();
+    double q = grid ? grid : p.q(), late = !grid && division_triplet(p.division) ? 0 : q * (double(std::clamp<unsigned>(f.swing, 50, 75)) - 50) / 50.0;
     unsigned steps = unsigned(f.groove_offsets.size());
     out.events.clear();
     out.events.reserve(p.events.size());
@@ -462,8 +470,9 @@ void groove_of(const Pattern& source, Feel& feel) {
     }
 }
 
-StepEvents step_events(const Pattern& pattern, unsigned step) {
-    uint32_t from = step * pattern.q(), to = std::min<uint32_t>(from + pattern.q(), pattern.length);
+StepEvents step_events(const Pattern& pattern, unsigned step, bool centred) {
+    const uint32_t q = pattern.q(), half = centred ? q / 2 : 0;
+    uint32_t from = step * q >= half ? step * q - half : 0, to = std::min<uint32_t>(step * q + q - half, pattern.length);
     StepEvents out;
     out.first = pattern.lower(from);
     size_t end = out.first;

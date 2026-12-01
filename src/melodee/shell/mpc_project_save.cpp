@@ -568,6 +568,14 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
         for (unsigned p = 0; p < pattern_count; ++p) {
             const Pattern& pb = before_patterns.at[t][p];
             const Pattern& pa = after_patterns.at[t][p];
+            // The stock app's RT Swing (Purist): the drum clip's quantisation strength, a float's value.
+            if (pa.feel.strength != pb.feel.strength && map.sequence[p] >= 0 && sequences && size_t(map.sequence[p]) < sequences->items.size()) {
+                Value* sequence = sequences->items[size_t(map.sequence[p])].find("value");
+                Value* clip = sequence ? clip_of(*sequence, m.name) : nullptr;
+                Value* strength = clip ? at(clip, {"eventList", "quantisation", "strength"}) : nullptr;
+                if (strength) { put_float(strength, pa.feel.strength / 100.0); ++report.patterns; }
+                else ++report.left_out;
+            }
             if (pa.length == pb.length && pa.events == pb.events) continue;
             int s = map.sequence[p];
             if (s < 0 && !pa.events.empty()) { // a pattern the file has no sequence for yet: one in the MPC's shape
@@ -590,6 +598,15 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
                 if (end_bar && old_bars && end_bar->number() == old_bars->number()) put(end_bar, bars);
                 put(sequence->find("lengthPulses"), pulses);
                 put(old_bars, bars);
+                // Every track's clip in it ends there too, as the stock app writes a new length.
+                if (Value* maps = sequence->find("trackClipMaps"); maps && !maps->items.empty())
+                    for (auto& c : maps->items[0].items)
+                        if (Value* clip = c.find("value")) {
+                            Value* clip_end = clip->find("endPulses");
+                            if (clip_end && clip_end->number() == old_pulses) put(clip_end, pulses);
+                            Value* clip_loop = clip->find("loopEndPulses");
+                            if (clip_loop && clip_loop->number() == old_pulses) put(clip_loop, pulses);
+                        }
             }
             if (!(pa.events == pb.events)) {
                 Value* clip = clip_of(*sequence, m.name);
@@ -602,6 +619,42 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
     // A sample no layer uses any more leaves the samples lists, as the stock app keeps them.
     for (const auto& file : replaced)
         if (!in_use(*data, file)) unlist(*data, file);
+
+    // The time signature, every sequence's and every clip's (the stock app's is the project's; the lengths moved above).
+    if (after.signature != before.signature && sequences) {
+        const TimeSignature ts = after.time_signature();
+        auto signature = [&](Value* list) {
+            if (!list || list->items.empty()) return;
+            put(list->items[0].find("beatsPerBar"), ts.beats);
+            put(list->items[0].find("beatLength"), 3840.0 / ts.unit);
+        };
+        for (auto& entry : sequences->items) {
+            Value* v = entry.find("value");
+            if (!v) continue;
+            signature(at(v, {"timeSignatureTrack", "timeSignatures"}));
+            if (Value* maps = v->find("trackClipMaps"); maps && !maps->items.empty())
+                for (auto& c : maps->items[0].items)
+                    if (Value* clip = c.find("value")) signature(at(clip, {"timeSignatureList", "timeSignatures"}));
+        }
+        ++report.tempos;
+    }
+    // The stock app's quantiser (Purist): Q (the first kit track's patterns' division), Rec Quant, Time Correct's swing.
+    if (Value* q = data->find("quantiser")) {
+        int kit = -1;
+        for (unsigned t = 0; t < track_count && kit < 0; ++t) if (map.tracks[t].kit) kit = int(t);
+        if (kit >= 0) {
+            const unsigned here = after.tracks[unsigned(kit)].pattern % pattern_count;
+            const Division da = after_patterns.at[unsigned(kit)][here].division, db = before_patterns.at[unsigned(kit)][here].division;
+            if (da != db && da != Division::SixtyFourth) { put(q->find("timeDivision"), double(unsigned(da) + 1)); ++report.tempos; }
+        }
+        if (after.stock_seq.on && (after.stock_seq.rec_quantize != before.stock_seq.rec_quantize || !before.stock_seq.on)) {
+            if (Value* on = q->find("enabled"); on && on->is_bool() && on->boolean() != after.stock_seq.rec_quantize) { put_flag(on, after.stock_seq.rec_quantize); ++report.tempos; }
+        }
+        if (after.stock_seq.on && after.stock_seq.swing != before.stock_seq.swing) {
+            put_float(q->find("swingLevel"), (after.stock_seq.swing - 50) / 25.0);
+            ++report.tempos;
+        }
+    }
 
     // The tempo: the project's own (masterTempo) or each sequence's.
     if (after.seq_tempo != before.seq_tempo) put_flag(data->find("masterTempoEnabled"), !after.seq_tempo);
