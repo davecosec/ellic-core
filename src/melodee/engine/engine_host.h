@@ -303,6 +303,12 @@ public:
     // The stock app's metronome (sample-purist's Purist): a 1 ms pulse, 1.0 on the bar's first beat and 0.6 on the
     // others, times the level as its Metro Vol (hundredths v: 40 log10 v + 6 dB). Set once, before playing.
     void use_stock_click() { stock_click = true; }
+    // MIDI clock in as the stock app follows it (sample-purist's Purist): a sequencer behind the pulses let through
+    // catches up at once, at the start too, not only when more than four pulses behind. Set once, before playing.
+    void use_stock_sync() { stock_sync = true; }
+    // A pattern launched while playing takes over when the one playing ends, not at the next bar (the stock app's
+    // sequences, sample-purist's Purist). Set once, before playing.
+    void use_stock_launch() { stock_launch = true; }
     // A kit's pads as the stock MPC Sample app plays them (engine/stock_pad.h, SamplerEngine::set_stock()), and the
     // stock app's Knob FX insert (Project::stock_knob) on each kit as it leaves its engine. For sample-purist's Purist;
     // called once, before the first block is rendered.
@@ -973,6 +979,8 @@ private:
     std::unique_ptr<FlexShapes> stock_flex; // use_stock_flex(): the stock app's shapes in place of `flex`
     bool stock_repeat = false;               // use_stock_repeat()
     bool stock_click = false;                // use_stock_click()
+    bool stock_sync = false;                 // use_stock_sync()
+    bool stock_launch = false;               // use_stock_launch()
     float click_accent = 1.0f;               // its pulse's height on this beat
     unsigned click_pulse = 0;                // its frames still to come
     uint8_t repeat_swing = 50;               // its swing, 50..75

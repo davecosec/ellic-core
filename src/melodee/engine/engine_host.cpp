@@ -2251,6 +2251,10 @@ void EngineHost::bar_start() {
             auto& slot = slots[t];
             if (slot.off_queued) { slot.off_queued = false; slot.off = true; stop_track(t); continue; } // off (sequence links)
             if (slot.queued == 255) continue;
+            if (stock_launch && running && patterns[t][slot.pattern]) { // the stock app's: when the sequence playing ends
+                const uint32_t length = std::max<uint32_t>(patterns[t][slot.pattern]->length, 1);
+                if ((tick_now - slot.start) % length) continue;
+            }
             // A MIDI track that read this launch ahead (play_ahead()) sent these already, ahead of the notes it sent.
             const bool sent = slot.kind == EngineKind::Midi && slot.ahead_bar == tick_now && slot.ahead_queued == slot.queued;
             if (slot.kind == EngineKind::Midi && slot.queued != slot.pattern && !sent) midi_all_off(t, early_frame(t)); // the old pattern's notes end
@@ -2970,7 +2974,7 @@ void EngineHost::ext_release(uint64_t at) {
         // Far behind the clock (a tempo jump), past swing's late sixteenths: a sixteenth more each pulse, played at once,
         // until it has caught up (a beat behind plays its 960 ticks over a few pulses, not in one block).
         uint32_t allowed = ext_base + (ext_clocks - 1) * ext_pulse_ticks;
-        if (running && !count_left && tick_now + 4 * ext_pulse_ticks < allowed)
+        if (running && !count_left && tick_now + (stock_sync ? 0 : 4 * ext_pulse_ticks) < allowed) // use_stock_sync(): behind at all
             until_tick = std::min(until_tick, -double(std::min(allowed - tick_now, sixteenth_ticks)) * tick_length());
     }
 }
@@ -3201,6 +3205,7 @@ void EngineHost::tick() {
             click_env = 1; click_phase = 0; click_wait = pdc.total; // as late as what it counts (roadmap P4)
             click_step = (done == 0 ? 1568.0f : 1046.0f) / dsp::sample_rate();
             click_accent = done == 0 ? 1.0f : 0.6f; click_pulse = stock_click ? unsigned(std::lround(dsp::sample_rate() / 1000.0)) : 0;
+            if (stock_click) click_wait += block_at; // on its tick's frame, not the block's first
             click_fall = std::pow(0.9985f, dsp::model_rate / dsp::sample_rate());
             count_beat.store(done / beat + 1, std::memory_order_relaxed);
         }
@@ -3231,6 +3236,7 @@ void EngineHost::tick() {
         click_env = 1; click_phase = 0; click_wait = pdc.total; // as late as what it counts (roadmap P4)
         click_step = (tick_now % bar == 0 ? 1568.0f : 1046.0f) / dsp::sample_rate();
         click_accent = tick_now % bar == 0 ? 1.0f : 0.6f; click_pulse = stock_click ? unsigned(std::lround(dsp::sample_rate() / 1000.0)) : 0;
+        if (stock_click) click_wait += block_at; // on its tick's frame, not the block's first
         click_fall = std::pow(0.9985f, dsp::model_rate / dsp::sample_rate());
     }
     // A pattern render ends after its ticks, on the frame.

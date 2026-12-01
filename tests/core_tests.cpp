@@ -12248,7 +12248,7 @@ void stock_sequencer() {
     { // SAVE: 12/8, a sequence twice as long, RT Swing 76 %, Q 1/8, Rec Quant on, Time Correct's swing 75 %
         const std::string text =
             "{\"version\": 31, \"data\": {\"tracks\": [{\"name\": \"Kit\", \"volume\": 1.0, \"program\": {\"type\": 0, \"mixable\": {\"volume\": 0.7}}}],"
-            "\"quantiser\": {\"enabled\": false, \"timeDivision\": 5, \"swingLevel\": 0.0},"
+            "\"quantiser\": {\"enabled\": false, \"timeDivision\": 5, \"swingLevel\": 0.0},\"currentSequence\": 0,"
             "\"sequences\": [{\"key\": 0, \"value\": {\"name\": \"Seq A01\", \"bpm\": 120.0, \"lengthBars\": 1, \"loopEndBar\": 1,"
             "\"timeSignatureTrack\": {\"timeSignatures\": [{\"beatsPerBar\": 4, \"beatLength\": 960, \"barStart\": 0}]},"
             "\"lengthPulses\": 3840, \"loopEndPulses\": 3840, \"trackClipMaps\": [[{\"key\": \"Kit\", \"value\": {\"endPulses\": 3840,"
@@ -12270,6 +12270,7 @@ void stock_sequencer() {
         auto after_patterns = std::make_unique<PatternBank>(*before_patterns);
         after->signature = 15; // 12/8
         after->stock_seq.rec_quantize = true; after->stock_seq.swing = 75;
+        after->scene = 1;
         auto& p = after_patterns->at[0][0];
         p.length = 2 * after->bar_ticks();
         p.feel.strength = 76; p.feel.swing = 75;
@@ -12288,6 +12289,7 @@ void stock_sequencer() {
         CHECK(seq->find("trackClipMaps")->items[0].items[0].find("value")->find("eventList")->find("quantisation")->find("strength")->text == "0.7599999904632568");
         Value* q = data->find("quantiser");
         CHECK(q->find("timeDivision")->text == "3" && q->find("enabled")->kind == Value::Kind::True && q->find("swingLevel")->text == "1.0");
+        CHECK(data->find("currentSequence")->text == "1");
     }
     CHECK(time_signatures[stock_signatures[8]].beats == 8 && time_signatures[stock_signatures[10]].beats == 10 && stock_signature_count == 13);
     std::puts("stock sequencer ok");

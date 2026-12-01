@@ -656,6 +656,8 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
         }
     }
 
+    // The sequence in hand, as the stock app writes it when one is picked.
+    if (after.scene != before.scene) { put(data->find("currentSequence"), after.scene % pattern_count); ++report.tempos; }
     // The tempo: the project's own (masterTempo) or each sequence's.
     if (after.seq_tempo != before.seq_tempo) put_flag(data->find("masterTempoEnabled"), !after.seq_tempo);
     if (after.tempo != before.tempo && !after.seq_tempo) { put(data->find("masterTempo"), after.tempo / 10.0); ++report.tempos; }
