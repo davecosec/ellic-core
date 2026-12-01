@@ -232,12 +232,7 @@ double keygroup_seconds(double value) { return 0.001 * std::pow(100000.0, std::c
 double keygroup_decibels(double value) { return value > 0 ? 20 * std::log10(value) : -96.0; }
 
 // Volume on the MPC's curve: squared, 1.0 at +6 dB, 0.7079 at 0 dB (sampler.h's levels).
-uint8_t mpc_level(double value) {
-    if (value <= 0) return 0;
-    double db = 40 * std::log10(value) + level_top_db;
-    if (db >= 0) return uint8_t(std::clamp(std::lround(100 + db / level_top_db * 27), 100l, 127l));
-    return uint8_t(std::clamp(std::lround(100 * std::pow(10.0, db / 37)), 1l, 100l));
-}
+uint8_t mpc_level(double value) { return level_of_volume(value); }
 
 int8_t mpc_pan(double value) { return int8_t(std::clamp(std::lround((value - 0.5) * 100), -50l, 50l)); }
 

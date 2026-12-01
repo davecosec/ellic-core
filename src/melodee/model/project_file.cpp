@@ -732,6 +732,25 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && tr.pads[n].layer_cc != layer_cc_first) { w.u8(n); w.u8(tr.pads[n].layer_cc); }
         w.end(at);
     }
+    // The stock app's steps (sample-purist's Purist; model/sampler.h StockValue): track, Kit Volume's step, then each
+    // used pad with one: pad and its steps (no_step none). Melodee sets none, so its files have no STPS; older builds
+    // skip it and keep the values at Melodee's nearest.
+    for (unsigned t = 0; t < track_count; ++t) {
+        const auto& tr = project.tracks[t];
+        auto stepped = [](const PadSound& pad) {
+            if (!pad.used()) return false;
+            for (auto s : pad.steps) if (s != no_step) return true;
+            return false;
+        };
+        unsigned count = 0;
+        for (const auto& pad : tr.pads) count += stepped(pad);
+        if (!count && tr.kit_step == no_step) continue;
+        at = w.begin("STPS");
+        w.u8(t); w.u8(tr.kit_step); w.u8(count); w.u8(stock_values);
+        for (unsigned n = 0; n < sampler_pads; ++n)
+            if (stepped(tr.pads[n])) { w.u8(n); for (auto s : tr.pads[n].steps) w.u8(s); }
+        w.end(at);
+    }
     // Instruments' zones trimmed (round 3 "instrument C"): pad, slot, zone, cents, tenths of a dB. ZTRM names the slot
     // in a byte; the trims of an instrument in a slot past legacy_sample_slots go in ZTRX, the slot in two.
     for (unsigned t = 0; t < track_count; ++t)
@@ -1129,6 +1148,19 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             for (unsigned k = 0; k < keyed && r.ok; ++k) {
                 unsigned n = r.u8(), slot = r.u8(), key = r.u8();
                 if (n < mix_chain_count && slot < max_slots && key < fx_key_count) project->chain(n).slots[slot].key = uint8_t(key);
+            }
+        } else if (name == "STPS") { // the stock app's steps (sample-purist's Purist); without it none
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            auto& tr = project->tracks[t];
+            const unsigned kit = r.u8(), count = r.u8(), values = r.u8();
+            tr.kit_step = uint8_t(kit <= 100 ? kit : no_step);
+            for (unsigned k = 0; k < count && r.ok; ++k) {
+                auto& pad = tr.pads[r.u8() % sampler_pads];
+                for (unsigned v = 0; v < values && r.ok; ++v) {
+                    const unsigned s = r.u8();
+                    if (v < stock_values) pad.steps[v] = uint8_t(s <= unsigned(stock_top(StockValue(v))) ? s : no_step);
+                }
             }
         } else if (name == "PXFD") { // loop seam crossfades (roadmap P3); without it no pad's seam is faded
             unsigned t = r.u8();

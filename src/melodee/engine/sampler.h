@@ -37,6 +37,23 @@ enum Param : int8_t {
 };
 }
 
+// The kit's volume (Level) at the stock app's step (Track::kit_step): its own while Level is its nearest, else Level's
+// nearest; Level set from a step; as an MPC track volume (0..1, 1 is +6 dB).
+inline int kit_stock_step(const Track& t) {
+    const int level = t.params[sampler::Level];
+    if (t.kit_step != no_step && melodee_of_step(StockValue::Volume, t.kit_step) == level) return t.kit_step;
+    return step_of_melodee(StockValue::Volume, level);
+}
+inline void set_kit_stock_step(Track& t, int n) {
+    t.kit_step = uint8_t(std::clamp(n, 0, 100));
+    t.params[sampler::Level] = int16_t(melodee_of_step(StockValue::Volume, t.kit_step));
+}
+inline double kit_fraction(const Track& t) {
+    const int level = t.params[sampler::Level];
+    if (t.kit_step != no_step && melodee_of_step(StockValue::Volume, t.kit_step) == level) return t.kit_step / 100.0;
+    return volume_of_level(unsigned(std::max(level, 0)));
+}
+
 class SamplerEngine final : public Engine {
 public:
     // The short loop for plain runs (run_plain()); off, every frame takes the full one (the tests compare the two).

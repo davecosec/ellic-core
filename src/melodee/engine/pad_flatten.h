@@ -70,6 +70,7 @@ inline void flatten_project(Project& project, PatternBank& bank, unsigned track,
     tr.pad_mutes = {};
     PadSound& s = tr.pads[k];
     s.level = 100; s.pan = 0; s.sends = {}; s.out = 0; s.offset = 0; s.link = 0; s.group = 0;
+    s.steps[size_t(StockValue::Volume)] = no_step; // unity, whatever stock step stood near it
     for (const auto& slot : tr.pad_fx.at[k].slots)
         if (slot.kind == plugin_effect_kind && unsigned(slot.params[0]) < max_plugins) project.plugins[unsigned(slot.params[0])] = plugins[unsigned(slot.params[0])];
 }
@@ -99,6 +100,8 @@ inline PadSound flattened_pad(const Track& kit, const PadSound& was, uint16_t sl
     s.colour = was.colour; s.kit_colour = was.kit_colour;
     s.play = was.play;
     if (was.play == PadPlay::Gate) s.release = was.release; // never let go in the render
+    for (StockValue k : {StockValue::Volume, StockValue::VelSense, StockValue::Release}) // with the stock app's steps they had
+        if (melodee_value(s, k) == melodee_value(was, k)) s.steps[size_t(k)] = was.steps[size_t(k)];
     s.own_tempo = flatten_tempo(kit, was, tempo);
     if (was.warp == warp_seq) { s.warp = warp_seq; s.beats = 0; }
     s.loop = loop;

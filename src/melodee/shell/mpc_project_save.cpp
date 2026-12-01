@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/mpc_project_save.h"
 #include "melodee/shell/xpj_upgrade.h"
+#include "melodee/engine/sampler.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -65,11 +66,7 @@ Value parsed(const char* text) {
 }
 
 // Melodee's 0..127 level (100 is 0 dB) as an MPC Volume: the inverse of mpc_level() (engine/keygroup.cpp).
-double volume_of(unsigned level) {
-    if (!level) return 0.0;
-    const double db = level >= 100 ? (level - 100) / 27.0 * double(level_top_db) : 37 * std::log10(level / 100.0);
-    return std::pow(10.0, (db - double(level_top_db)) / 40);
-}
+double volume_of(unsigned level) { return volume_of_level(level); }
 
 // The pad's filter as the stock MPC Sample 1.4.0.8 writes its eight types (Filter page K3: Off 0, Classic 29, LPF2 2,
 // LPF4 3, HPF2 7, HPF4 8, BPF2 11, BPF4 12), each of a kind mpc_filter() reads.
@@ -130,11 +127,26 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
         if (a.loop_lock && a.start != b.start) put(at(slice, {"LoopStart"}), frames(a.start));
         if (a.reverse != b.reverse) put(layer->find("direction"), a.reverse ? 1 : 0);
     }
-    const int layer_coarse = layer && !m.layered ? int(at(layer, {"coarseTune"}) ? at(layer, {"coarseTune"})->integer() : 0) : 0;
-    const int layer_fine = layer && !m.layered ? int(at(layer, {"fineTune"}) ? at(layer, {"fineTune"})->integer() : 0) : 0;
-    if (a.pitch != b.pitch) put(instrument.find("coarseTune"), a.pitch - layer_coarse);
-    if (a.fine != b.fine) put(instrument.find("fineTune"), a.fine - layer_fine);
-    if (a.level != b.level) put_float(at(&instrument, {"mixable", "volume"}), volume_of(a.level));
+    // Semi and Fine Tune: the stock app 1.4.0.8 writes them in the sounding layer, its coarseTune, fineTune and pitch
+    // (their sum in floats: coarseTune -1 with fineTune 90 is -0.10000002384185791), the instrument's left as they were.
+    // A pad of more than one layer keeps them in the instrument.
+    if (a.pitch != b.pitch || a.fine != b.fine) {
+        auto whole = [](const Value* v) { return v ? int(v->integer()) : 0; };
+        if (layer && !m.layered) {
+            const int coarse = a.pitch - whole(instrument.find("coarseTune")), fine = a.fine - whole(instrument.find("fineTune"));
+            if (a.pitch != b.pitch) put(layer->find("coarseTune"), coarse);
+            if (a.fine != b.fine) put(layer->find("fineTune"), fine);
+            put(layer->find("pitch"), double(float(coarse) + float(fine) / 100.0f));
+        } else {
+            if (a.pitch != b.pitch) put(instrument.find("coarseTune"), a.pitch);
+            if (a.fine != b.fine) put(instrument.find("fineTune"), a.fine);
+        }
+    }
+    // A Sample mode value as the stock app writes its step (model/sampler.h stock_fraction), Melodee's where it has none.
+    auto value = [&](StockValue k, Value* to) {
+        if (stock_fraction(a, k) != stock_fraction(b, k)) put_float(to, stock_fraction(a, k));
+    };
+    value(StockValue::Volume, at(&instrument, {"mixable", "volume"}));
     if (a.pan != b.pan) put_float(at(&instrument, {"mixable", "pan"}), 0.5 + a.pan / 100.0);
     if (a.play != b.play || a.loop != b.loop) {
         const bool gate = a.play == PadPlay::Gate;
@@ -152,20 +164,20 @@ bool save_pad(Value& instrument, Value* layer, const MpcProjectMap::Pad& m, cons
     if (a.group != b.group) put(instrument.find("whichMuteGroup"), a.group);
     if (a.mono != b.mono) put_flag(instrument.find("monophonic"), a.mono);
     if (a.loop_lock != b.loop_lock) put_flag(instrument.find("loopLock"), a.loop_lock);
-    if (a.attack != b.attack) put_float(at(amp, {"Attack", "value0"}), a.attack / 100.0);
-    if (a.decay != b.decay) put_float(at(amp, {"Decay", "value0"}), a.decay / 100.0);
+    value(StockValue::Attack, at(amp, {"Attack", "value0"}));
+    value(StockValue::Decay, at(amp, {"Decay", "value0"}));
     if (a.sustain != b.sustain) put_float(at(amp, {"Sustain", "value0"}), a.sustain / 100.0);
-    if (a.release != b.release) put_float(at(amp, {"Release", "value0"}), a.release / 100.0);
+    value(StockValue::Release, at(amp, {"Release", "value0"}));
     if (a.decay_from_start != b.decay_from_start) put_flag(at(amp, {"DecayFromEnd", "value0"}), !a.decay_from_start);
-    if (a.velocity_sense != b.velocity_sense) put_float(at(synth, {"velocitySensitivity"}), a.velocity_sense / 100.0);
+    value(StockValue::VelSense, at(synth, {"velocitySensitivity"}));
     if (a.filter != b.filter) put(at(filter, {"filterType"}), filter_code(a.filter));
-    if (a.cutoff != b.cutoff) put_float(at(filter, {"filterCutoff"}), a.cutoff / 100.0);
-    if (a.resonance != b.resonance) put_float(at(filter, {"filterResonance"}), a.resonance / 100.0);
-    if (a.filter_amount != b.filter_amount) put_float(at(filter, {"filterEnvelopeAmount"}), a.filter_amount / 100.0);
-    if (a.filter_attack != b.filter_attack) put_float(at(fenv, {"Attack", "value0"}), a.filter_attack / 100.0);
-    if (a.filter_decay != b.filter_decay) put_float(at(fenv, {"Decay", "value0"}), a.filter_decay / 100.0);
+    value(StockValue::Cutoff, at(filter, {"filterCutoff"}));
+    value(StockValue::Resonance, at(filter, {"filterResonance"}));
+    value(StockValue::FAmount, at(filter, {"filterEnvelopeAmount"}));
+    value(StockValue::FAttack, at(fenv, {"Attack", "value0"}));
+    value(StockValue::FDecay, at(fenv, {"Decay", "value0"}));
     if (a.filter_sustain != b.filter_sustain) put_float(at(fenv, {"Sustain", "value0"}), a.filter_sustain / 100.0);
-    if (a.filter_release != b.filter_release) put_float(at(fenv, {"Release", "value0"}), a.filter_release / 100.0);
+    value(StockValue::FRelease, at(fenv, {"Release", "value0"}));
     if (a.warp != b.warp) {
         put_flag(instrument.find("warpEnable"), a.warp != warp_off);
         put_flag(instrument.find("bpmLock"), a.warp == warp_seq);
@@ -196,7 +208,7 @@ bool same_pad(const PadSound& a, const PadSound& b) {
         && a.decay_from_start == b.decay_from_start && a.filter == b.filter && a.cutoff == b.cutoff && a.resonance == b.resonance
         && a.filter_attack == b.filter_attack && a.filter_decay == b.filter_decay && a.filter_sustain == b.filter_sustain
         && a.filter_release == b.filter_release && a.filter_amount == b.filter_amount && a.warp == b.warp && a.beats == b.beats
-        && a.gain == b.gain && a.low_velocity == b.low_velocity && a.high_velocity == b.high_velocity;
+        && a.gain == b.gain && a.low_velocity == b.low_velocity && a.high_velocity == b.high_velocity && a.steps == b.steps;
 }
 
 // The note events the importer read from a clip (mpc_project.cpp read_notes()): unmuted notes of a mapped pad inside
@@ -466,6 +478,12 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
             if (a.mix.pan != b.mix.pan) put_float(at(mix, {"pan"}), 0.5 + a.mix.pan / 100.0);
             if (a.mix.mute != b.mix.mute) put_flag(at(mix, {"mute"}), a.mix.mute);
             if (a.mix.solo != b.mix.solo) put_flag(at(mix, {"solo"}), a.mix.solo);
+            ++report.tracks;
+        }
+        // The kit's volume: the stock app's Kit Volume is the track's volume, set known once turned.
+        if (kit_fraction(a) != kit_fraction(b)) {
+            put_float(track.find("volume"), kit_fraction(a));
+            put_flag(track.find("volumeKnown"), true);
             ++report.tracks;
         }
         Value* instruments = at(program, {"drum", "instruments"});

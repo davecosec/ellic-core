@@ -208,9 +208,11 @@ void SamplerEngine::aim(Voice& v, const PadSound& sound, const SampleZone* zone,
     v.aim.beats = p[FollowHow] == 0 && !(keep_length && shifted);     // a note held to length wants overlapped windows
     // Volume (dB, as the MPC shows it), Normalize, and velocity by the pad's sensitivity: at 100 the gain follows
     // the velocity (64 is -6 dB, 20 is -16 dB), at 0 every hit is full.
-    const float sense = std::clamp(int(sound.velocity_sense) + (zone ? int(zone->velocity) : 0), 0, 100) / 100.0f, curve = v.velocity / 127.0f;
+    // A pad's values at the stock app's steps (model/sampler.h StockValue) play between Melodee's whole ones.
+    using SV = StockValue;
+    const float sense = std::clamp(pad_amount(sound, SV::VelSense) + (zone ? float(zone->velocity) : 0.0f), 0.0f, 100.0f) / 100.0f, curve = v.velocity / 127.0f;
     const float velocity_gain = 1.0f - sense * (1.0f - curve);
-    v.aim.gain = volume_gain(sound.level) * volume_gain(p[Level]) * velocity_gain * std::pow(10.0f, sound.gain / 2000.0f) * v.accent * v.fall;
+    v.aim.gain = pad_gain(sound) * volume_gain(p[Level]) * velocity_gain * std::pow(10.0f, sound.gain / 2000.0f) * v.accent * v.fall;
     if (zone) v.aim.gain *= std::pow(10.0f, (zone->gain + (trim ? trim->level / 10.0f : 0.0f)) / 20.0f)
                           * zone_crossfade(*zone, v.key, std::clamp<int>(v.velocity, 1, 127)); // its xfin / xfout, by the key pressed
     const float angle = (std::clamp<float>(float(sound.pan) + (zone ? zone->pan * 50.0f : 0.0f), -50.0f, 50.0f) + 50) / 100.0f * dsp::pi / 2;
@@ -218,44 +220,49 @@ void SamplerEngine::aim(Voice& v, const PadSound& sound, const SampleZone* zone,
     // The pad's envelope; the kit's DECAY scales every pad's decay. A one shot
     // that decays from the end plays whole and fades over its decay before the end.
     // A zone's stages are off the pad's, so the pad's controls still move every zone.
-    const int attack = zone ? std::clamp(sound.attack + zone->attack, 0, 100) : sound.attack;
-    const int decay = zone ? std::clamp(sound.decay + zone->decay, 0, 100) : sound.decay;
+    const float attack = zone ? std::clamp(pad_amount(sound, SV::Attack) + float(zone->attack), 0.0f, 100.0f) : pad_amount(sound, SV::Attack);
+    const float decay = zone ? std::clamp(pad_amount(sound, SV::Decay) + float(zone->decay), 0.0f, 100.0f) : pad_amount(sound, SV::Decay);
     const int sustain = zone ? std::clamp(sound.sustain + zone->sustain, 0, 100) : sound.sustain;
-    const int release = zone ? std::clamp(sound.release + zone->release, 0, 100) : sound.release;
-    const float decay_s = time_seconds(decay) * (p[Decay] / 100.0f) + 0.005f;
+    const float release = zone ? std::clamp(pad_amount(sound, SV::Release) + float(zone->release), 0.0f, 100.0f) : pad_amount(sound, SV::Release);
+    const float decay_s = time_seconds_at(decay) * (p[Decay] / 100.0f) + 0.005f;
     const bool from_end = !v.gate && !sound.decay_from_start;
     const bool hold = decay >= 100 || from_end;
     // A one shot from the start falls to silence over its decay, as the MPC's AD envelope: sustain is Note On's (a
     // pad's sustain is 100 until turned, and from the start it held the hit at full: issue 64).
     const float floor = v.gate ? sustain / 100.0f : 0.0f;
-    v.shape = {dsp::Envelope::coefficient(time_seconds(attack) * 0.3f), dsp::Envelope::coefficient(hold ? 1000.0f : decay_s),
-               dsp::Envelope::coefficient(time_seconds(release) * 0.5f + 0.003f), hold ? 1.0f : floor};
+    v.shape = {dsp::Envelope::coefficient(time_seconds_at(attack) * 0.3f), dsp::Envelope::coefficient(hold ? 1000.0f : decay_s),
+               dsp::Envelope::coefficient(time_seconds_at(release) * 0.5f + 0.003f), hold ? 1.0f : floor};
     v.aim.tail = from_end && decay < 100 && !v.loop ? decay_s * dsp::sample_rate() : 0.0f;
     // The pad's filter, or 16 Levels' cutoff (Classic when the pad has none).
     PadFilter filter = sound.filter;
-    int at = sound.cutoff;
-    if (v.levels_cutoff >= 0) { at = v.levels_cutoff; if (filter == PadFilter::Off) filter = PadFilter::Classic; }
+    float at = pad_amount(sound, SV::Cutoff);
+    if (v.levels_cutoff >= 0) { at = float(v.levels_cutoff); if (filter == PadFilter::Off) filter = PadFilter::Classic; }
     const bool zone_filter = zone && zone->filter != PadFilter::Off && zone->cutoff > 0;
     if (zone_filter) filter = zone->filter;
+    // Classic at the stock app's top Cutoff step with no Reso or Depth (every pad of a stock project, read with its
+    // steps): nothing to hear, so unfiltered, as such a pad played when it was read as Off. Melodee's own Classic at
+    // 100 has no step and filters as before.
+    if (filter == PadFilter::Classic && !zone_filter && v.levels_cutoff < 0 && own_step(sound, SV::Cutoff) == 127
+        && !pad_amount(sound, SV::Resonance) && !pad_amount(sound, SV::FAmount)) filter = PadFilter::Off;
     v.filter = filter;
     v.aim.filter_tail = 0;
     if (filter == PadFilter::Off) return;
-    const float res = sound.resonance / 100.0f;
+    const float res = pad_amount(sound, SV::Resonance) / 100.0f;
     v.aim.cutoff = at / 100.0f * 9.97f;
     if (zone_filter) // its own Hz, off the pad's CUTOFF wide open, so that control still moves it
         v.aim.cutoff = std::log2(zone->cutoff / 20.0f) + (zone->cutoff_velocity * v.velocity / 127.0f + zone->cutoff_key * float(key - int(zone->cutoff_center))) / 1200.0f
                      + (at / 100.0f - 1.0f) * 9.97f;
-    v.aim.depth = sound.filter_amount / 100.0f * 7.0f; // up to seven octaves open
+    v.aim.depth = pad_amount(sound, SV::FAmount) / 100.0f * 7.0f; // up to seven octaves open
     const bool four = filter == PadFilter::Lpf4 || filter == PadFilter::Hpf4 || filter == PadFilter::Bpf4;
     v.aim.k1 = v.aim.k2 = 1.4f;
     if (filter == PadFilter::Classic) v.aim.k1 = 2.0f - 1.97f * res;
     else if (four) { v.aim.k1 = 1.848f; v.aim.k2 = std::max(0.05f, 0.765f - 0.715f * res); } // Butterworth pairs, the resonance on the second
     else v.aim.k1 = std::max(0.05f, 1.414f - 1.364f * res);
     if (zone_filter) v.aim.k1 = std::max(0.05f, std::pow(10.0f, -zone->resonance / 20.0f)); // the dB its peak has
-    const float f_decay = time_seconds(sound.filter_decay);
+    const float f_decay = time_seconds_at(pad_amount(sound, SV::FDecay));
     const bool f_hold = from_end;
-    v.filter_shape = {dsp::Envelope::coefficient(time_seconds(sound.filter_attack) * 0.3f), dsp::Envelope::coefficient(f_hold ? 1000.0f : f_decay),
-                      dsp::Envelope::coefficient(time_seconds(sound.filter_release) * 0.5f + 0.003f), f_hold ? 1.0f : sound.filter_sustain / 100.0f};
+    v.filter_shape = {dsp::Envelope::coefficient(time_seconds_at(pad_amount(sound, SV::FAttack)) * 0.3f), dsp::Envelope::coefficient(f_hold ? 1000.0f : f_decay),
+                      dsp::Envelope::coefficient(time_seconds_at(pad_amount(sound, SV::FRelease)) * 0.5f + 0.003f), f_hold ? 1.0f : sound.filter_sustain / 100.0f};
     if (f_hold && !v.loop && sound.filter_decay < 100) v.aim.filter_tail = f_decay * dsp::sample_rate(); // 100 holds, as the amp's decay
 }
 

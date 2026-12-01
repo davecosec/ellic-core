@@ -6407,6 +6407,36 @@ void audio_quality() {
             if (l[k - 1] < 0 && l[k] >= 0) { double t = double(k - 1) + l[k - 1] / (l[k - 1] - l[k]); if (first < 0) first = t; last = t; ++rises; }
         CHECK(rises > 1 && std::fabs((rises - 1) / ((last - first) / 44100) - 441) < 0.5); // it played 445.45 Hz
     }
+    // The stock app's steps (model/sampler.h StockValue) as heard: Classic at the top Cutoff step with no Reso or
+    // Depth (every pad of a stock project) unfiltered; Melodee's own Classic at 100 filters as before; Volume's step at
+    // the stock app's law.
+    {
+        SampleData high = sine(44100, 16000, 0.5f);
+        SamplerEngine::Table table {};
+        table[0] = &high;
+        auto heard = [&](const PadSound& pad) {
+            SamplerEngine e;
+            e.set_samples(&table);
+            e.set_pad(0, pad);
+            e.note_on(int(sampler_first_note), 127);
+            std::vector<float> l;
+            play(e, l, 8820);
+            float most = 0;
+            for (size_t k = 4410; k < l.size(); ++k) most = std::max(most, std::fabs(l[k]));
+            return most;
+        };
+        PadSound open; open.sample = 0;
+        PadSound classic = open; classic.filter = PadFilter::Classic; classic.cutoff = 100;
+        PadSound stock = classic; set_stock_step(stock, StockValue::Cutoff, 127);
+        const float plain = heard(open);
+        CHECK(plain > 0.1f && heard(stock) == plain && heard(classic) < plain * 0.97f); // 0.65 dB off at 16 kHz
+        set_stock_step(stock, StockValue::Cutoff, 126); // a step down: the filter's
+        CHECK(heard(stock) < plain * 0.97f);
+        set_stock_step(stock, StockValue::Cutoff, 127); set_stock_step(stock, StockValue::Resonance, 1);
+        CHECK(heard(stock) != plain);
+        PadSound half = open; set_stock_step(half, StockValue::Volume, 50); // -6.04 dB
+        CHECK(std::fabs(heard(half) / plain - stock_volume_gain(50)) < 0.01f);
+    }
     // A full kit: the 33rd voice fades the oldest out (a choke's fade), never cuts it dead.
     {
         SampleData tone = sine(88200, 200, 0.5f), quiet = sine(88200, 200, 0);
@@ -10321,6 +10351,122 @@ void mpc_project_save_stock_facts() {
     }
 }
 
+// Sample mode's values at the stock app 1.4.0.8's steps (model/sampler.h StockValue; sample-purist
+// reference/session-1/FINDINGS.md, "Sample mode's value steps"): Melodee's values the nearest, a step dropped once
+// Melodee's value moves, kept in STPS, and written as the numbers the stock app writes for them.
+void stock_steps() {
+    using namespace melodee::xpj;
+    PadSound plain;
+    plain.attack = 30;
+    CHECK(own_step(plain, StockValue::Attack) == -1 && stock_step(plain, StockValue::Attack) == 38);
+    CHECK(stock_fraction(plain, StockValue::Attack) == 0.3 && pad_amount(plain, StockValue::Attack) == 30.0f);
+    CHECK(stock_fraction(plain, StockValue::Volume) == volume_of_level(100) && pad_gain(plain) == volume_gain(100));
+    PadSound p;
+    set_stock_step(p, StockValue::Attack, 3); // 2.36 %: Melodee's 2, as step 2 (1.57 %) is
+    CHECK(p.attack == 2 && own_step(p, StockValue::Attack) == 3 && stock_fraction(p, StockValue::Attack) == 3 / 127.0);
+    CHECK(std::fabs(pad_amount(p, StockValue::Attack) - 300.0f / 127.0f) < 1e-5f);
+    set_stock_step(p, StockValue::Cutoff, 200);
+    CHECK(p.cutoff == 100 && stock_step(p, StockValue::Cutoff) == 127);
+    p.attack = 50; // moved by Melodee: the step is not its own any more
+    CHECK(own_step(p, StockValue::Attack) == -1 && stock_step(p, StockValue::Attack) == 64 && stock_fraction(p, StockValue::Attack) == 0.5);
+    set_stock_step(p, StockValue::Volume, 50); // -6.04 dB
+    CHECK(p.level == level_of_volume(0.5) && stock_fraction(p, StockValue::Volume) == 0.5);
+    CHECK(std::fabs(20 * std::log10(pad_gain(p)) - stock_volume_db(50)) < 1e-3f && std::fabs(stock_volume_db(50) + 6.0412f) < 1e-3f);
+    for (int v = 0; v <= 100; ++v) CHECK(std::abs(step_of_melodee(StockValue::Volume, melodee_of_step(StockValue::Volume, v)) - v) <= 1);
+    for (int n = 0; n <= 127; ++n) CHECK(std::abs(step_of_melodee(StockValue::Decay, melodee_of_step(StockValue::Decay, n)) - n) <= 1);
+    Track kit;
+    kit.params[sampler::Level] = 100;
+    CHECK(kit_stock_step(kit) == 71 && kit_fraction(kit) == volume_of_level(100));
+    set_kit_stock_step(kit, 50);
+    CHECK(kit.params[sampler::Level] == level_of_volume(0.5) && kit_stock_step(kit) == 50 && kit_fraction(kit) == 0.5);
+
+    // STPS: kept by a project file; a pad with none and Melodee's own files have no section.
+    {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        project->tracks[2].engine = EngineKind::Sampler;
+        project->tracks[2].pads[5].sample = 0;
+        project->tracks[2].pads[6].sample = 0;
+        const auto melodee_bytes = save_project(*project, *bank);
+        CHECK(std::search(melodee_bytes.begin(), melodee_bytes.end(), "STPS", "STPS" + 4) == melodee_bytes.end());
+        set_stock_step(project->tracks[2].pads[5], StockValue::FDecay, 77);
+        set_kit_stock_step(project->tracks[2], 43);
+        auto back = std::make_unique<Project>();
+        auto back_bank = std::make_unique<PatternBank>();
+        CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
+        CHECK(own_step(back->tracks[2].pads[5], StockValue::FDecay) == 77 && back->tracks[2].pads[5].filter_decay == 61);
+        CHECK(back->tracks[2].pads[6].steps == PadSound {}.steps && back->tracks[2].kit_step == 43 && kit_stock_step(back->tracks[2]) == 43);
+    }
+
+    // Written as the stock app writes each step (the stock run's A01-A16), the tune in the sounding layer, the kit's
+    // volume in the track with volumeKnown.
+    const std::string pad = "{\"coarseTune\": 0, \"fineTune\": 0, \"mixable\": {\"volume\": 0.4300000071525574, \"pan\": 0.5}, "
+        "\"synthSection\": {\"velocitySensitivity\": 1.0, \"ampEnvelope\": {\"Attack\": {\"value0\": 0.0}, \"Decay\": {\"value0\": "
+        "0.04724400117993355}, \"Sustain\": {\"value0\": 1.0}, \"Release\": {\"value0\": 0.0}}, \"filterEnvelope\": {\"Attack\": "
+        "{\"value0\": 0.0}, \"Decay\": {\"value0\": 0.04724400117993355}, \"Sustain\": {\"value0\": 0.0}, \"Release\": {\"value0\": 0.0}}, "
+        "\"filterData\": {\"value0\": {\"filterType\": 2, \"filterCutoff\": 0.4300000071525574, \"filterResonance\": 0.0, "
+        "\"filterEnvelopeAmount\": 0.0}}}, \"layersv\": [{\"coarseTune\": -1, \"fineTune\": 0, \"pitch\": -1.0, \"sliceInfo\": "
+        "{\"Start\": 0, \"End\": 100, \"LoopStart\": 0}}]}";
+    Document d;
+    CHECK(parse("ACVS\n1.4.0.8\nSerialisableProjectData\njson\nLinux\n{\"data\": {\"tracks\": [{\"name\": \"BoomBap Kit\", "
+                "\"volume\": 1.0, \"volumeKnown\": false, \"program\": {\"type\": 0, \"mixable\": {\"volume\": 0.7079460024833679, "
+                "\"pan\": 0.5}, \"drum\": {\"instruments\": [" + pad + ", " + pad + "]}}}], \"sequences\": []}}", d).empty());
+    MpcProjectMap map;
+    map.tracks[0].json = 0; map.tracks[0].kit = true; map.tracks[0].name = "BoomBap Kit";
+    for (unsigned n = 0; n < 2; ++n) { map.tracks[0].pad[n].instrument = int16_t(n); map.tracks[0].pad[n].layer = 0; }
+    auto before = std::make_unique<Project>();
+    auto patterns = std::make_unique<PatternBank>();
+    before->tracks[0].engine = EngineKind::Sampler;
+    before->tracks[0].params[sampler::Level] = 100;
+    for (unsigned n = 0; n < 2; ++n) {
+        PadSound& b = before->tracks[0].pads[n];
+        b.sample = uint16_t(n); b.pitch = -1;
+        set_stock_step(b, StockValue::Volume, 43);
+        set_stock_step(b, StockValue::Attack, 2);
+        set_stock_step(b, StockValue::Decay, 6);
+        set_stock_step(b, StockValue::VelSense, 127);
+        set_stock_step(b, StockValue::Cutoff, 55); // 0.43 in the file: its nearest
+        set_stock_step(b, StockValue::FDecay, 6);
+    }
+    MpcSave none;
+    save_into_mpc_project(d, map, *before, *patterns, *before, *patterns, none);
+    CHECK(none.pads == 0 && none.tracks == 0);
+    auto after = std::make_unique<Project>(*before);
+    PadSound& a = after->tracks[0].pads[0];
+    set_stock_step(a, StockValue::Attack, 3);  // Melodee's 2 still: the step alone moved
+    set_stock_step(a, StockValue::Decay, 63);
+    set_stock_step(a, StockValue::VelSense, 4);
+    set_stock_step(a, StockValue::Cutoff, 56);
+    set_stock_step(a, StockValue::Volume, 51);
+    set_stock_step(a, StockValue::FDecay, 127);
+    a.fine = 90;
+    after->tracks[0].pads[1].pitch = 6; // Semi Tune
+    set_kit_stock_step(after->tracks[0], 50);
+    CHECK(a.attack == before->tracks[0].pads[0].attack);
+    MpcSave report;
+    save_into_mpc_project(d, map, *before, *patterns, *after, *patterns, report);
+    CHECK(report.pads == 2 && report.tracks == 1 && report.left_out == 0);
+    const Value& track = d.root.find("data")->find("tracks")->items[0];
+    CHECK(track.find("volume")->text == "0.5" && track.find("volumeKnown")->kind == Value::Kind::True);
+    CHECK(track.find("program")->find("mixable")->find("volume")->text == "0.7079460024833679");
+    const Value& a01 = track.find("program")->find("drum")->find("instruments")->items[0];
+    const Value* synth = a01.find("synthSection");
+    CHECK(synth->find("ampEnvelope")->find("Attack")->find("value0")->text == "0.023622047156095506"); // the stock app's text
+    CHECK(synth->find("ampEnvelope")->find("Decay")->find("value0")->text == "0.4960629940032959");
+    CHECK(synth->find("velocitySensitivity")->text == "0.031496062874794009");
+    CHECK(synth->find("filterData")->find("value0")->find("filterCutoff")->text == "0.4409448802471161");
+    CHECK(synth->find("filterEnvelope")->find("Decay")->find("value0")->text == "1.0");
+    CHECK(a01.find("mixable")->find("volume")->text == "0.5099999904632568");
+    CHECK(synth->find("ampEnvelope")->find("Release")->find("value0")->text == "0.0"); // untouched
+    const Value& layer = a01.find("layersv")->items[0];
+    CHECK(layer.find("fineTune")->text == "90" && layer.find("coarseTune")->text == "-1" && layer.find("pitch")->text == "-0.10000002384185791");
+    CHECK(a01.find("fineTune")->text == "0" && a01.find("coarseTune")->text == "0");
+    const Value& a02 = track.find("program")->find("drum")->find("instruments")->items[1];
+    const Value& layer2 = a02.find("layersv")->items[0];
+    CHECK(layer2.find("coarseTune")->text == "6" && layer2.find("pitch")->text == "6.0" && a02.find("coarseTune")->text == "0");
+    CHECK(a02.find("synthSection")->find("filterData")->find("value0")->find("filterCutoff")->text == "0.4300000071525574"); // untouched
+}
+
 // An older MPC Sample project brought up to the stock app's layout (shell/xpj_upgrade.h): members in the schema's
 // order, versions, defaults, dropped members, and the stock app 1.4.0.8's own changes; untouched numbers keep text.
 void xpj_upgrade_layout() {
@@ -11644,6 +11790,7 @@ int main() {
     xpj_stock_writes();
     xpj_new_project_defaults();
     mpc_project_save_changes();
+    stock_steps();
     mpc_project_save_new_parts();
     mpc_project_save_stock_facts();
     mpc_project_save_sample_names();

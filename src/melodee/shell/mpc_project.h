@@ -59,9 +59,12 @@ std::string mpc_file_text(const std::vector<uint8_t>& file);
 std::vector<uint8_t> mpc_file_bytes(const std::string& text);
 
 // Empty on success. A file of 10 MB of JSON takes a while: never on the MIDI or audio thread. `map`, when given, is
-// filled with where each track, pad and pattern came from.
+// filled with where each track, pad and pattern came from. `stock_steps`: read for sample-purist's Purist, which turns
+// Sample mode's values as the stock app does: each pad's at the stock app's steps (model/sampler.h StockValue), the
+// kit's volume from the track's (engine/sampler.h kit_stock_step), Classic wide open kept, the filter envelope read with
+// no Depth. Melodee reads without.
 std::string import_mpc_project(const std::vector<uint8_t>& file, const std::string& path, Project& project, PatternBank& patterns, MpcImport& report,
-                               MpcProjectMap* map = nullptr);
+                               MpcProjectMap* map = nullptr, bool stock_steps = false);
 
 // A pad of more than one layer plays them as an instrument named "<project>#<track>.<pad>"
 // (shell/mpc_program.h): the project's such pads, by "<track>.<pad>", their layers as a drum program's tags.

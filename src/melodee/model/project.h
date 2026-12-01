@@ -308,6 +308,9 @@ struct Track {
     char name[name_length] {};
     bool named = false;   // its name given on the Name sheet (Tracks, Shift + Push): kept when its sound changes
     std::array<int16_t, max_params> params {};
+    // A kit's Kit Volume at the stock app's step, hundredths of its volume (sample-purist's Purist; model/sampler.h
+    // StockValue), no_step none: its own while the kit's Level (engine/sampler.h) is its nearest. Kept in STPS.
+    uint8_t kit_step = no_step;
     Mix mix;
     uint8_t pattern = 0;  // the pattern playing
     PadLayout layout = PadLayout::Scale;

@@ -5,6 +5,7 @@
 #include "melodee/engine/engine_info.h"
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/sample_data.h"
+#include "melodee/engine/sampler.h"
 #include "melodee/model/scales.h"
 #include "melodee/model/scene_links.h"
 #include "melodee/model/song_steps.h"
@@ -113,6 +114,11 @@ uint8_t percent(double value) { return uint8_t(std::clamp(std::lround(value * 10
 uint16_t tenths(double bpm) { return uint16_t(std::clamp(std::lround(bpm * 10), 300l, 3000l)); }
 
 uint8_t level_of(double value) { return mpc_level(value); }
+// A volume in the stock app's hundredths (the float it writes for one), else -1.
+int hundredths(double value) {
+    const long v = std::lround(value * 100);
+    return v >= 0 && v <= 100 && float(v / 100.0) == float(value) ? int(v) : -1;
+}
 int8_t pan_of(double value) { return mpc_pan(value); }
 PadFilter filter_of(int type) { return mpc_filter(type); }
 
@@ -306,7 +312,10 @@ KeygroupInstrument instrument_tags(const juce::var& instrument, int number_of, c
     return made;
 }
 
-void read_pad(const juce::var& instrument, const juce::var& layer, unsigned slot, double to_model, PadSound& pad, bool layered = false) {
+// `stock`: read for sample-purist's Purist (import_mpc_project stock_steps), each Sample mode value at the stock app's
+// step (model/sampler.h StockValue), Classic kept wide open, the filter envelope read with no Depth.
+void read_pad(const juce::var& instrument, const juce::var& layer, unsigned slot, double to_model, PadSound& pad, bool layered = false,
+              bool stock = false) {
     const auto frame = [&](double at) { return uint32_t(std::max(std::lround(at * to_model), 0l)); };
     const auto& slice = layer["sliceInfo"];
     const auto& synth = instrument["synthSection"];
@@ -340,13 +349,31 @@ void read_pad(const juce::var& instrument, const juce::var& layer, unsigned slot
     pad.resonance = percent(number(filter, "filterResonance"));
     pad.filter_amount = percent(number(filter, "filterEnvelopeAmount"));
     pad.filter = filter_of(integer(filter, "filterType", 29));
-    if (pad.filter == PadFilter::Classic && pad.cutoff == 100 && !pad.resonance && !pad.filter_amount) pad.filter = PadFilter::Off; // wide open: nothing to hear
-    if (pad.filter_amount) {
-        const auto& env = synth["filterEnvelope"];
+    // Wide open: nothing to hear. The stock app shows it as Classic (every pad of its blank project), and K3 steps on from
+    // there, so a project read for it keeps Classic.
+    if (!stock && pad.filter == PadFilter::Classic && pad.cutoff == 100 && !pad.resonance && !pad.filter_amount) pad.filter = PadFilter::Off;
+    const auto& env = synth["filterEnvelope"];
+    if (pad.filter_amount || stock) {
         pad.filter_attack = percent(number(env["Attack"], "value0"));
         pad.filter_decay = percent(number(env["Decay"], "value0"));
         pad.filter_sustain = percent(number(env["Sustain"], "value0"));
         pad.filter_release = percent(number(env["Release"], "value0"));
+    }
+    if (stock) { // the stock app's 128 steps (n / 127 in the file; one between them shows and turns from its nearest)
+        auto step = [&](StockValue k, double value) { set_stock_step(pad, k, int(std::lround(std::clamp(value, 0.0, 1.0) * 127))); };
+        step(StockValue::Attack, number(amp["Attack"], "value0"));
+        step(StockValue::Decay, number(amp["Decay"], "value0"));
+        step(StockValue::Release, number(amp["Release"], "value0"));
+        step(StockValue::VelSense, number(synth, "velocitySensitivity", 1));
+        step(StockValue::Cutoff, number(filter, "filterCutoff", 1));
+        step(StockValue::Resonance, number(filter, "filterResonance"));
+        step(StockValue::FAmount, number(filter, "filterEnvelopeAmount"));
+        step(StockValue::FAttack, number(env["Attack"], "value0"));
+        step(StockValue::FDecay, number(env["Decay"], "value0"));
+        step(StockValue::FRelease, number(env["Release"], "value0"));
+        // Volume in hundredths, where the file has one: another (0.7079, 0 dB) stays Melodee's nearest level, its dB as
+        // the file's, and turns from the nearest hundredth.
+        if (const int v = hundredths(number(mix, "volume", 0.7079)); v >= 0) set_stock_step(pad, StockValue::Volume, v);
     }
     if (layered) { // the layers' own tune, region and loop are their zones' (engine/keygroup.h)
         pad.start = pad.end = pad.loop_start = 0;
@@ -533,7 +560,7 @@ std::string mpc_project_keygroup(const std::vector<uint8_t>& file, const std::st
 }
 
 std::string import_mpc_project(const std::vector<uint8_t>& file, const std::string& path, Project& project, PatternBank& patterns, MpcImport& report,
-                               MpcProjectMap* map) {
+                               MpcProjectMap* map, bool stock_steps) {
     const auto data = read_document(file);
     if (map) *map = MpcProjectMap {};
     const auto* tracks = data["tracks"].getArray();
@@ -694,6 +721,14 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
         track.mix.pan = pan_of(number(mix, "pan", 0.5));
         track.mix.mute = flag(mix, "mute") || flag(source, "mute");
         track.mix.solo = flag(mix, "solo");
+        // The stock app's Kit Volume (Mix, Shift + K2): the track's volume, once set (volumeKnown). The factory temp
+        // project's 1.0 with volumeKnown false shows +6 dB in the stock app; whether it plays so is not known, so it
+        // stays at 0 dB here (sample-purist reference/session-1/FINDINGS.md, "Sample mode's value steps").
+        if (stock_steps && flag(source, "volumeKnown")) {
+            const double volume = std::clamp(number(source, "volume", 0.7079), 0.0, 1.0);
+            if (const int v = hundredths(volume); v >= 0) set_kit_stock_step(track, v);
+            else track.params[sampler::Level] = int16_t(level_of(volume));
+        }
         const auto colours = pad_colours_of(program["programPads"]);
 
         for (int n = 0; n < std::min(instruments->size(), mpc_pads); ++n) {
@@ -707,7 +742,7 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
                                : samples.slot(layer["sampleFile"].toString(), missing);
             if (slot < 0) { ++report.over_limit; continue; }
             report.missing += missing;
-            read_pad(instrument, layer, unsigned(slot), layered ? 1.0 : samples.to_model(unsigned(slot)), track.pads[size_t(n)], layered);
+            read_pad(instrument, layer, unsigned(slot), layered ? 1.0 : samples.to_model(unsigned(slot)), track.pads[size_t(n)], layered, stock_steps);
             // Play page's Pad Link (another pad of its bank) and Offset (the layer's), as the stock MPC Sample 1.4 writes them.
             track.pads[size_t(n)].link = mpc_link(number(instrument["simultPlayTargets"], "value0"), unsigned(n));
             if (!layered) track.pads[size_t(n)].offset = mpc_offset(number(layer, "offset"));
