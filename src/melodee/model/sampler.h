@@ -182,6 +182,10 @@ struct PadSound {
     // The stock app's step of each StockValue (above), no_step none: set by an MPC project read for sample-purist's
     // Purist and by its Sample mode, kept in STPS.
     std::array<uint8_t, stock_values> steps {no_step, no_step, no_step, no_step, no_step, no_step, no_step, no_step, no_step, no_step, no_step};
+    // A value between the stock app's steps as an MPC project has it (the factory temp project's 0.43, a crafted 0.5):
+    // 256ths of a step past its step, -128..127. The stock app plays the file's value and shows its nearest step; the
+    // value turned, it is on its step (set_stock_step). Kept in STPP.
+    std::array<int8_t, stock_values> step_parts {};
     // The stock app's chop of the pad (an .xpj instrument's chopProperties, read for sample-purist's Purist and set by
     // its Chop, kept in PCHP): chopMode 0 Manual, 1 Threshold, 2 Regions (no_stock_chop: none read), chopThreshold
     // 0-100 and chopRegions 4, 8 or 16 (the last Regions count, kept while another type is in use).
@@ -264,12 +268,14 @@ inline int stock_step(const PadSound& p, StockValue k) {
 inline void set_stock_step(PadSound& p, StockValue k, int n) {
     n = std::clamp(n, 0, stock_top(k));
     p.steps[size_t(k)] = uint8_t(n);
+    p.step_parts[size_t(k)] = 0;
     melodee_value(p, k) = uint8_t(melodee_of_step(k, n));
 }
-// What value k plays at, on Melodee's 0..100: finer while the pad's own step is its own. Not for Volume (pad_gain).
+// What value k plays at, on Melodee's 0..100: finer while the pad's own step is its own (with its part of a step past
+// it). Not for Volume (pad_gain).
 inline float pad_amount(const PadSound& p, StockValue k) {
     const int own = own_step(p, k);
-    return own >= 0 ? float(own) * 100.0f / 127.0f : float(melodee_value(p, k));
+    return own >= 0 ? (float(own) + float(p.step_parts[size_t(k)]) / 256.0f) * 100.0f / 127.0f : float(melodee_value(p, k));
 }
 // The pad's volume as a gain.
 inline float pad_gain(const PadSound& p) {

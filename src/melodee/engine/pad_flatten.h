@@ -105,7 +105,7 @@ inline PadSound flattened_pad(const Track& kit, const PadSound& was, uint16_t sl
     s.play = was.play;
     if (was.play == PadPlay::Gate) s.release = was.release; // never let go in the render
     for (StockValue k : {StockValue::Volume, StockValue::VelSense, StockValue::Release}) // with the stock app's steps they had
-        if (melodee_value(s, k) == melodee_value(was, k)) s.steps[size_t(k)] = was.steps[size_t(k)];
+        if (melodee_value(s, k) == melodee_value(was, k)) { s.steps[size_t(k)] = was.steps[size_t(k)]; s.step_parts[size_t(k)] = was.step_parts[size_t(k)]; }
     s.own_tempo = flatten_tempo(kit, was, tempo);
     if (was.warp == warp_seq) { s.warp = warp_seq; s.beats = 0; }
     s.loop = loop;

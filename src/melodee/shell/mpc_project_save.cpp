@@ -227,7 +227,7 @@ bool same_pad(const PadSound& a, const PadSound& b) {
         && a.decay_from_start == b.decay_from_start && a.filter == b.filter && a.cutoff == b.cutoff && a.resonance == b.resonance
         && a.filter_attack == b.filter_attack && a.filter_decay == b.filter_decay && a.filter_sustain == b.filter_sustain
         && a.filter_release == b.filter_release && a.filter_amount == b.filter_amount && a.warp == b.warp && a.beats == b.beats
-        && a.gain == b.gain && a.low_velocity == b.low_velocity && a.high_velocity == b.high_velocity && a.steps == b.steps
+        && a.gain == b.gain && a.low_velocity == b.low_velocity && a.high_velocity == b.high_velocity && a.steps == b.steps && a.step_parts == b.step_parts
         && a.stock_chop == b.stock_chop && a.stock_threshold == b.stock_threshold && a.stock_regions == b.stock_regions;
 }
 

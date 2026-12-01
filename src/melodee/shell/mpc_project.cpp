@@ -365,7 +365,13 @@ void read_pad(const juce::var& instrument, const juce::var& layer, unsigned slot
         pad.filter_release = percent(number(env["Release"], "value0"));
     }
     if (stock) { // the stock app's 128 steps (n / 127 in the file; one between them shows and turns from its nearest)
-        auto step = [&](StockValue k, double value) { set_stock_step(pad, k, int(std::lround(std::clamp(value, 0.0, 1.0) * 127))); };
+        // A value between steps plays as the file has it (PadSound::step_parts) and shows its nearest step.
+        auto step = [&](StockValue k, double value) {
+            const double at = std::clamp(value, 0.0, 1.0) * 127;
+            const int n = int(std::lround(at));
+            set_stock_step(pad, k, n);
+            pad.step_parts[size_t(k)] = int8_t(std::clamp<long>(std::lround((at - n) * 256), -128, 127));
+        };
         step(StockValue::Attack, number(amp["Attack"], "value0"));
         step(StockValue::Decay, number(amp["Decay"], "value0"));
         step(StockValue::Release, number(amp["Release"], "value0"));

@@ -12054,12 +12054,20 @@ void stock_pad_sound() {
     project->tracks[0].pads[3].sample = 0; project->tracks[0].pads[3].stock_hp1 = true;
     project->tracks[0].pads[4].sample = 0; project->tracks[0].pads[4].stock_direct = true;
     project->stock_knob = {true, 0.5f, 0.3f};
+    // A value between steps (velocitySensitivity 0.5: 63.5 / 127) plays as the file has it, shows step 64.
+    set_stock_step(project->tracks[0].pads[3], StockValue::VelSense, 64);
+    project->tracks[0].pads[3].step_parts[size_t(StockValue::VelSense)] = -128;
+    CHECK(std::fabs(pad_amount(project->tracks[0].pads[3], StockValue::VelSense) - 50.0f) < 1e-4f);
+    CHECK(stock_step(project->tracks[0].pads[3], StockValue::VelSense) == 64);
     auto back = std::make_unique<Project>();
     auto back_bank = std::make_unique<PatternBank>();
     CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
     CHECK(back->tracks[0].pads[3].stock_hp1 && !back->tracks[0].pads[3].stock_direct && !back->tracks[0].pads[2].stock_hp1);
     CHECK(back->tracks[0].pads[4].stock_direct && !back->tracks[0].pads[4].stock_hp1);
     CHECK(back->stock_knob.on && back->stock_knob.freq == 0.5f && back->stock_knob.res == 0.3f);
+    CHECK(back->tracks[0].pads[3].step_parts[size_t(StockValue::VelSense)] == -128 && back->tracks[0].pads[3].steps[size_t(StockValue::VelSense)] == 64);
+    set_stock_step(back->tracks[0].pads[3], StockValue::VelSense, 65); // turned: on its step
+    CHECK(back->tracks[0].pads[3].step_parts[size_t(StockValue::VelSense)] == 0);
     auto plain = std::make_unique<Project>(), none = std::make_unique<Project>();
     CHECK(load_project(save_project(*plain, *bank), *none, *back_bank).empty() && !none->stock_knob.on); // Melodee's: none
     // The LP Filter's state in stock's blank project: Freq 1, Res 0.

@@ -751,6 +751,24 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
             if (stepped(tr.pads[n])) { w.u8(n); for (auto s : tr.pads[n].steps) w.u8(s); }
         w.end(at);
     }
+    // Values between the stock app's steps (PadSound::step_parts, sample-purist's Purist): track, count, values, then
+    // each used pad with one: pad and its parts. Melodee sets none, so its files have no STPP; older builds skip it.
+    for (unsigned t = 0; t < track_count; ++t) {
+        const auto& tr = project.tracks[t];
+        auto parted = [](const PadSound& pad) {
+            if (!pad.used()) return false;
+            for (auto s : pad.step_parts) if (s) return true;
+            return false;
+        };
+        unsigned count = 0;
+        for (const auto& pad : tr.pads) count += parted(pad);
+        if (!count) continue;
+        at = w.begin("STPP");
+        w.u8(t); w.u8(count); w.u8(stock_values);
+        for (unsigned n = 0; n < sampler_pads; ++n)
+            if (parted(tr.pads[n])) { w.u8(n); for (auto s : tr.pads[n].step_parts) w.u8(uint8_t(s)); }
+        w.end(at);
+    }
     // The stock app's chop of each used pad that has one (PadSound::stock_chop, sample-purist's Purist): track, then pad,
     // chopMode, chopThreshold and chopRegions. Melodee sets none, so its files have no PCHP; older builds skip it.
     for (unsigned t = 0; t < track_count; ++t) {
@@ -1257,6 +1275,18 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 for (unsigned v = 0; v < values && r.ok; ++v) {
                     const unsigned s = r.u8();
                     if (v < stock_values) pad.steps[v] = uint8_t(s <= unsigned(stock_top(StockValue(v))) ? s : no_step);
+                }
+            }
+        } else if (name == "STPP") { // values between the stock app's steps (sample-purist's Purist); without it none
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            auto& tr = project->tracks[t];
+            const unsigned count = r.u8(), values = r.u8();
+            for (unsigned k = 0; k < count && r.ok; ++k) {
+                auto& pad = tr.pads[r.u8() % sampler_pads];
+                for (unsigned v = 0; v < values && r.ok; ++v) {
+                    const uint8_t s = r.u8();
+                    if (v < stock_values) pad.step_parts[v] = int8_t(s);
                 }
             }
         } else if (name == "PXFD") { // loop seam crossfades (roadmap P3); without it no pad's seam is faded
