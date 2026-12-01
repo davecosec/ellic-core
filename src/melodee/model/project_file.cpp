@@ -813,6 +813,18 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         w.u32(bits[0]); w.u32(bits[1]);
         w.end(at);
     }
+    // The stock app's Compressor (Project::stock_comp, sample-purist's Purist): its six values, a float's bits each,
+    // then whether its insert is off. Melodee sets none, so its files have no SCMP; older builds skip it.
+    if (project.stock_comp.on) {
+        at = w.begin("SCMP");
+        for (float v : project.stock_comp.values) {
+            uint32_t bits;
+            std::memcpy(&bits, &v, 4);
+            w.u32(bits);
+        }
+        w.u8(project.stock_comp.insert_off ? 1 : 0);
+        w.end(at);
+    }
     // The stock app's sequencer values (Project::stock_seq, sample-purist's Purist): Rec Quant, Time Correct's swing.
     // Melodee sets none, so its files have no SSEQ; older builds skip it.
     if (project.stock_seq.on) {
@@ -1275,6 +1287,15 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             float freq = 1, res = 0;
             std::memcpy(&freq, &bits[0], 4); std::memcpy(&res, &bits[1], 4);
             if (r.ok && freq >= 0 && freq <= 1 && res >= 0 && res <= 1) project->stock_knob = {true, freq, res};
+        } else if (name == "SCMP") { // the stock app's Compressor (sample-purist's Purist); without it none
+            Project::StockComp c;
+            for (auto& v : c.values) {
+                const uint32_t bits = r.u32();
+                std::memcpy(&v, &bits, 4);
+                if (!(v >= 0 && v <= 1)) r.ok = false;
+            }
+            c.insert_off = r.u8() != 0;
+            if (r.ok) { c.on = true; project->stock_comp = c; }
         } else if (name == "SSNG") { // the stock app's Song (sample-purist's Purist); without it none
             auto& s = project->stock_song;
             s = {};

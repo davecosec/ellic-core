@@ -174,6 +174,24 @@ void EngineHost::use_stock_pads() {
     stock_knob_setup();
 }
 
+void EngineHost::use_stock_comp() {
+    if (stock_comp) return;
+    stock_comp = std::make_unique<stock::ColorCompressor>();
+    stock_comp_rate = dsp::sample_rate();
+    stock_comp->prepare(stock_comp_rate, stock::ColorCompressor::block);
+    stock_comp_apply();
+}
+
+// The project's values into the stock app's Compressor; a project without one (or its insert off) as bypassed.
+void EngineHost::stock_comp_apply() {
+    if (!stock_comp) return;
+    const auto& v = stock_comp_values.values;
+    stock::CompValues c;
+    if (stock_comp_values.on) c = {v[0], v[1], v[2], v[3], v[4], v[5]};
+    if (!stock_comp_values.on || stock_comp_values.insert_off) c.bypass = 1;
+    stock_comp->set(c);
+}
+
 // The kits' Knob FX LP Filter as the project has it, at the device's rate now, its states cleared.
 void EngineHost::stock_knob_setup() {
     stock_knob_rate = dsp::sample_rate();
@@ -231,6 +249,8 @@ void EngineHost::load_state(const Project& project, bool keep_loops) {
     if (stock_flex) { stock_flex->set_loop(flex_mode); stock_flex->set_mix(flex_mix); stock_flex->set_quantize(flex_quantize); }
     stock_knob = project.stock_knob;
     if (stock_pads) stock_knob_setup();
+    stock_comp_values = project.stock_comp;
+    stock_comp_apply();
     song = project.song;
     global_tempo = project.tempo; swing = project.swing;
     seq_tempo = project.seq_tempo; pattern_tempo = project.pattern_tempo;
@@ -880,6 +900,15 @@ void EngineHost::apply(const Command& c) {
     case Type::LoopMonitor: loop_monitor.store(uint8_t(std::clamp<int>(c.value, 0, int(Monitor::Count) - 1)), std::memory_order_relaxed); break;
     case Type::KnobFx: knob_command(c); break;
     case Type::Compressor: {
+        if (c.index >= 16 && c.index < 28) { // the stock app's Compressor (use_stock_comp())
+            const unsigned k = (c.index - 16) / 2;
+            if ((c.index & 1) == 0) { stock_comp_low = uint16_t(c.value); break; }
+            const uint32_t bits = uint32_t(stock_comp_low) | (uint32_t(uint16_t(c.value)) << 16);
+            float v;
+            std::memcpy(&v, &bits, 4);
+            if (v >= 0 && v <= 1) { stock_comp_values.on = true; stock_comp_values.values[k] = v; stock_comp_apply(); }
+            break;
+        }
         MasterComp settings = comp_settings;
         switch (c.index) {
         case 0: settings.on = c.value != 0; break;
@@ -4178,7 +4207,27 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     }
     if (!stock_flex) flex.process(master_l, master_r, frames); // held or not: its history always holds what just played (run_live())
     run_live(255, master_l, master_r, frames);
-    comp.process(master_l, master_r, frames); // the master compressor (Shift + Pad 5), before main volume
+    if (stock_comp) { // the stock app's Compressor in place of Melodee's, and its page's meters
+        if (stock_comp_rate != dsp::sample_rate()) { // a new rate: its makeup's ring has the room (reserved)
+            stock_comp_rate = dsp::sample_rate();
+            stock_comp->prepare(stock_comp_rate, stock::ColorCompressor::block);
+        }
+        const float fall = std::pow(10.0f, -3.0f * float(frames) / stock_comp_rate); // 60 dB a second
+        auto peaks = [&](unsigned at) {
+            float l = 0, r = 0;
+            for (unsigned f = 0; f < frames; ++f) { l = std::max(l, std::fabs(master_l[f])); r = std::max(r, std::fabs(master_r[f])); }
+            comp_peaks[at] = std::max(l, comp_peaks[at] * fall);
+            comp_peaks[at + 1] = std::max(r, comp_peaks[at + 1] * fall);
+            comp_meter[at].store(comp_peaks[at], std::memory_order_relaxed);
+            comp_meter[at + 1].store(comp_peaks[at + 1], std::memory_order_relaxed);
+        };
+        peaks(0);
+        stock_comp->process(master_l, master_r, frames);
+        peaks(2);
+        comp_meter[4].store(stock_comp->gain_now(), std::memory_order_relaxed);
+    } else {
+        comp.process(master_l, master_r, frames); // the master compressor (Shift + Pad 5), before main volume
+    }
     if (loops.on()) { // the mix as a loop records it (as Resample hears it)
         std::copy(master_l, master_l + frames, source_l[looper::source_mix]);
         std::copy(master_r, master_r + frames, source_r[looper::source_mix]);

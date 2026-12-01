@@ -171,4 +171,35 @@ std::string write_flex_beat_state(const std::string& state, unsigned mix, bool q
     return mpc_state_with_xml(state, xml);
 }
 
+namespace {
+constexpr size_t comp_count_at = 76, comp_values_at = 80;
+bool color_compressor_bytes(const std::vector<uint8_t>& bytes) {
+    if (bytes.size() < comp_values_at + 24 || std::memcmp(bytes.data(), "ACVS", 4) != 0) return false;
+    uint32_t version = 0, count = 0;
+    std::memcpy(&version, &bytes[comp_count_at - 4], 4);
+    std::memcpy(&count, &bytes[comp_count_at], 4);
+    return version == 1 && count == 6;
+}
+} // namespace
+
+bool read_color_compressor_state(const std::string& state, std::array<float, 6>& values) {
+    const std::vector<uint8_t> bytes = state_base64_decode(state);
+    if (!color_compressor_bytes(bytes)) return false;
+    std::array<float, 6> read {};
+    for (unsigned n = 0; n < 6; ++n) {
+        std::memcpy(&read[n], &bytes[comp_values_at + 4 * n], 4);
+        if (!std::isfinite(read[n])) return false;
+        read[n] = std::clamp(read[n], 0.0f, 1.0f);
+    }
+    values = read;
+    return true;
+}
+
+std::string write_color_compressor_state(const std::string& state, const std::array<float, 6>& values) {
+    std::vector<uint8_t> bytes = state_base64_decode(state);
+    if (!color_compressor_bytes(bytes)) return {};
+    for (unsigned n = 0; n < 6; ++n) std::memcpy(&bytes[comp_values_at + 4 * n], &values[n], 4);
+    return state_base64_encode(bytes);
+}
+
 } // namespace melodee

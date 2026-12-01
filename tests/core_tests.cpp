@@ -56,6 +56,7 @@
 #include "melodee/engine/pad_fx_info.h"
 #include "melodee/engine/flex_shapes.h"
 #include "melodee/engine/stock_pad.h"
+#include "melodee/engine/stock_comp.h"
 #include "melodee/shell/mpc_effect_state.h"
 #include "melodee/model/mod_matrix.h"
 #include "melodee/engine/arp.h"
@@ -12055,6 +12056,8 @@ void stock_pad_sound() {
     project->tracks[0].pads[3].sample = 0; project->tracks[0].pads[3].stock_hp1 = true;
     project->tracks[0].pads[4].sample = 0; project->tracks[0].pads[4].stock_direct = true;
     project->stock_knob = {true, 0.5f, 0.3f};
+    project->stock_comp.on = true; project->stock_comp.insert_off = true;
+    project->stock_comp.values = {0.7f, 0.2f, 0.25f, 0.0f, 1.0f, 0.0f};
     // A value between steps (velocitySensitivity 0.5: 63.5 / 127) plays as the file has it, shows step 64.
     set_stock_step(project->tracks[0].pads[3], StockValue::VelSense, 64);
     project->tracks[0].pads[3].step_parts[size_t(StockValue::VelSense)] = -128;
@@ -12066,11 +12069,12 @@ void stock_pad_sound() {
     CHECK(back->tracks[0].pads[3].stock_hp1 && !back->tracks[0].pads[3].stock_direct && !back->tracks[0].pads[2].stock_hp1);
     CHECK(back->tracks[0].pads[4].stock_direct && !back->tracks[0].pads[4].stock_hp1);
     CHECK(back->stock_knob.on && back->stock_knob.freq == 0.5f && back->stock_knob.res == 0.3f);
+    CHECK(back->stock_comp == project->stock_comp);
     CHECK(back->tracks[0].pads[3].step_parts[size_t(StockValue::VelSense)] == -128 && back->tracks[0].pads[3].steps[size_t(StockValue::VelSense)] == 64);
     set_stock_step(back->tracks[0].pads[3], StockValue::VelSense, 65); // turned: on its step
     CHECK(back->tracks[0].pads[3].step_parts[size_t(StockValue::VelSense)] == 0);
     auto plain = std::make_unique<Project>(), none = std::make_unique<Project>();
-    CHECK(load_project(save_project(*plain, *bank), *none, *back_bank).empty() && !none->stock_knob.on); // Melodee's: none
+    CHECK(load_project(save_project(*plain, *bank), *none, *back_bank).empty() && !none->stock_knob.on && !none->stock_comp.on); // Melodee's: none
     // The LP Filter's state in stock's blank project: Freq 1, Res 0.
     float freq = 0, res = 1;
     CHECK(mpc_state_float("75.AMjUSA....P.C..........................A.........XjbkEG...3OC.........fTkMG.......kTEMUQT4TPMUT.....", "Freq", freq) && freq == 1.0f);
@@ -12149,6 +12153,55 @@ void stock_flex_shapes() {
 // The stock app's Flex Beat Player state (shell/mpc_effect_state.h): JUCE's base64 and XML numbers, the values read and
 // written as the stock app 1.4.0.8 wrote them (Mix 50 % "0.5", 76 % "0.7599999904632568", pad 7 in Loop "0.4375", pad 2 in
 // One Shot "0.03125", every slot's play_mode).
+// The stock app's Compressor (engine/stock_comp.h): its insert's state read and written, its page's values, and its
+// sound at every stock project's values: below the threshold only the saturator mixed in (0.77 dB down), above it the
+// gain taken and the makeup back to the peak's level within half a second.
+void stock_compressor() {
+    // The state as every stock 1.4.0.8 project has it.
+    const std::string state = "119.AMjUSA....vPuw1axAxPu0FbxU1by8lb................................................................A....X....f9IbzO5QSJ+rsgA5C.................PIUQSUDUNETSEE.....";
+    std::array<float, 6> v {};
+    CHECK(read_color_compressor_state(state, v));
+    const stock::CompValues d;
+    CHECK(v[0] == d.attack && v[1] == d.release && v[2] == d.amount && v[3] == 0 && v[4] == 0 && v[5] == 0);
+    CHECK(write_color_compressor_state(state, v) == state);
+    std::array<float, 6> w = v;
+    w[2] = 1.0f; w[5] = 1.0f;
+    const std::string written = write_color_compressor_state(state, w);
+    std::array<float, 6> back {};
+    CHECK(read_color_compressor_state(written, back) && back == w && written.size() == state.size());
+    CHECK(!read_color_compressor_state("12.AAAA", back) && write_color_compressor_state("x", w).empty());
+    // The page's values at the defaults: 80 ms, 180 ms, 40 %.
+    CHECK(std::fabs(stock::comp_attack_ms(d.attack) - 80.0f) < 0.01f && std::fabs(stock::comp_release_ms(d.release) - 180.0f) < 0.01f);
+    CHECK(std::fabs(stock::comp_amount_percent(d.amount) - 40.0f) < 0.01f && stock::comp_boost_percent(0) == 0);
+    // A quiet sine: the saturator alone.
+    stock::ColorCompressor comp;
+    comp.set(d);
+    comp.prepare(44100, stock::ColorCompressor::block);
+    std::vector<float> l(44100), r(44100);
+    for (size_t n = 0; n < l.size(); ++n) l[n] = r[n] = 0.1f * std::sin(float(n) * 0.1424758f);
+    const std::vector<float> in = l;
+    comp.process(l.data(), r.data(), unsigned(l.size()));
+    double num = 0, den = 0;
+    for (size_t n = 22050; n < l.size(); ++n) { num += double(l[n]) * in[n]; den += double(in[n]) * in[n]; }
+    CHECK(std::fabs(20 * std::log10(num / den) + 0.77) < 0.02 && l == r && comp.gain_now() == 1.0f);
+    // A loud one: the gain taken, the makeup brings the level back up.
+    std::vector<float> loud(44100 * 2), loud_r;
+    for (size_t n = 0; n < loud.size(); ++n) loud[n] = 0.9f * std::sin(float(n) * 0.1424758f);
+    loud_r = loud;
+    comp.process(loud.data(), loud_r.data(), unsigned(loud.size()));
+    CHECK(comp.gain_now() < 0.5f);
+    float peak = 0;
+    for (size_t n = loud.size() - 4410; n < loud.size(); ++n) peak = std::max(peak, std::fabs(loud[n]));
+    CHECK(peak > 0.7f && peak < 1.0f);
+    // Bypass: untouched.
+    stock::CompValues off = d;
+    off.bypass = 1;
+    comp.set(off);
+    std::vector<float> same = in, same_r = in;
+    comp.process(same.data(), same_r.data(), unsigned(same.size()));
+    CHECK(same == in);
+}
+
 void flex_beat_state() {
     CHECK(state_xml_double(1.0) == "1.0" && state_xml_double(0.0) == "0.0" && state_xml_double(0.5) == "0.5");
     CHECK(state_xml_double(double(0.76f)) == "0.7599999904632568" && state_xml_double(double(0.01f)) == "0.009999999776482582");
@@ -12419,6 +12472,7 @@ int main() {
     stock_flex_shapes();
     stock_pad_sound();
     flex_beat_state();
+    stock_compressor();
     mpc_project_save_sample_names();
     empty_pads_round_trip();
     bank_sets();

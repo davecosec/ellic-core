@@ -895,6 +895,28 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
                 }
     }();
 
+    // The stock app's Compressor (Shift + Pad 5), for Purist: its insert "Color Compressor" on the outputs ("Colour
+    // Compressor" before 1.4), on in every stock project. An insert that is off plays as none.
+    if (stock_steps) [&] {
+        const auto* outputs = data["mixer"]["outputs"].getArray();
+        if (!outputs) return;
+        for (const auto& out : *outputs) {
+            const auto& inserts = out["mixable"]["inserts"];
+            const auto* effects = inserts["effects"].getArray();
+            if (!effects) continue;
+            for (const auto& effect : *effects) {
+                const auto name = effect["plugin"]["description"]["name"].toString();
+                if (name != "Color Compressor" && name != "Colour Compressor") continue;
+                Project::StockComp comp;
+                if (!read_color_compressor_state(effect["plugin"]["state"].toString().toStdString(), comp.values)) continue;
+                comp.on = true;
+                comp.insert_off = !flag(inserts, "insertsEnabled", true) || !flag(effect, "enable", true);
+                project.stock_comp = comp;
+                return;
+            }
+        }
+    }();
+
     // The stock app's Knob FX insert, for Purist: the drum track's submix's LP Filter (every stock project has it, at
     // Freq 1 and Res 0), which the stock app plays whether Knob FX is on or not.
     if (stock_steps) [&] {

@@ -781,6 +781,18 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
             ++report.effects;
         });
 
+    // The Compressor (the stock app's Shift + Pad 5): its insert's six values.
+    if (after.stock_comp.on && after.stock_comp.values != before.stock_comp.values)
+        for (const char* name : {"Color Compressor", "Colour Compressor"})
+            each_insert(*data, name, [&](Value& plugin) {
+                Value* state = plugin.find("state");
+                if (!state || !state->is_string()) return;
+                std::string written = write_color_compressor_state(state->text, after.stock_comp.values);
+                if (written.empty()) { ++report.left_out; return; }
+                state->set_string(std::move(written));
+                ++report.effects;
+            });
+
     // The sequences in the order the stock app writes them: it lists its map of every key at each write (1.4.0.8, seen
     // with a sequence made in projects of 13, 29 and 59), wherever a new one was made. Only when something was written.
     if (report.pads || report.tracks || report.patterns || report.tempos || report.sequences || report.effects || !report.copy.empty()) {

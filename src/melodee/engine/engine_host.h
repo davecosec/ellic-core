@@ -15,6 +15,7 @@
 #include "melodee/engine/audio_player.h"
 #include "melodee/engine/effects.h"
 #include "melodee/engine/flex_shapes.h"
+#include "melodee/engine/stock_comp.h"
 #include "melodee/engine/pad_fx_info.h"
 #include "melodee/engine/punch.h"
 #include "melodee/engine/render_pool.h"
@@ -316,6 +317,15 @@ public:
     // stock app's Knob FX insert (Project::stock_knob) on each kit as it leaves its engine. For sample-purist's Purist;
     // called once, before the first block is rendered.
     void use_stock_pads();
+    // The Compressor as the stock MPC Sample app's (engine/stock_comp.h) in place of `comp`, with the project's values
+    // (Project::stock_comp; none in the file: as off). For sample-purist's Purist; called once, before the first block
+    // is rendered. Command Compressor 16 + 2k and 17 + 2k: value k's float bits, low then high 16 (k: Attack, Release,
+    // Amount, In Boost, Color, Bypass; the second sets it).
+    void use_stock_comp();
+    bool stock_comp_on() const { return stock_comp != nullptr; }
+    // Its page's meters: n 0-1 the input's peaks (left, right), 2-3 the output's, falling 60 dB a second; 4 the gain
+    // taken, the lowest of the last block (1: none).
+    float stock_comp_meter(unsigned n) const { return n < 5 ? comp_meter[n].load(std::memory_order_relaxed) : 0.0f; }
     bool stock_pads_on() const { return stock_pads; }
     bool stock_flex_on() const { return stock_flex != nullptr; }
     unsigned live_punches() const { return live_on.load(std::memory_order_relaxed); }  // Pad FX: a bit a live slot sounding
@@ -993,6 +1003,13 @@ private:
     unsigned click_pulse = 0;                // its frames still to come
     uint8_t repeat_swing = 50;               // its swing, 50..75
     int16_t repeat_shift = 0;                // its shift, ticks
+    std::unique_ptr<stock::ColorCompressor> stock_comp; // use_stock_comp()
+    Project::StockComp stock_comp_values {};            // the project's, under use_stock_comp()
+    float stock_comp_rate = 0;                          // the rate it was prepared for
+    uint16_t stock_comp_low = 0;                        // a value's low 16 bits, until its high ones come
+    std::array<std::atomic<float>, 5> comp_meter {}; // stock_comp_meter()
+    std::array<float, 4> comp_peaks {};
+    void stock_comp_apply();
     bool stock_pads = false;                // use_stock_pads()
     Project::StockKnob stock_knob {};       // the project's, under use_stock_pads()
     float stock_knob_rate = 0;              // the rate its filters were set for

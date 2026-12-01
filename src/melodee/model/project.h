@@ -482,6 +482,17 @@ struct Project {
     // EngineHost::use_stock_pads() whether Knob FX is on or not, as the stock app plays it. Melodee sets none.
     struct StockKnob { bool on = false; float freq = 1.0f, res = 0.0f; };
     StockKnob stock_knob {};
+    // The stock app's Compressor (Shift + Pad 5) as an .xpj keeps it, its "Color Compressor" insert on the outputs
+    // (sample-purist's Purist, kept in SCMP): Attack, Release, Amount, In Boost, Color and Bypass, 0..1 each as the file
+    // has them; `on` false when the file has none; `insert_off` when its insert is off (it plays as none). Played by
+    // EngineHost::use_stock_comp() in place of `compressor`. Melodee sets none.
+    struct StockComp {
+        bool on = false, insert_off = false;
+        std::array<float, 6> values {};
+        bool operator==(const StockComp& o) const { return on == o.on && insert_off == o.insert_off && values == o.values; }
+        bool operator!=(const StockComp& o) const { return !(*this == o); }
+    };
+    StockComp stock_comp {};
     // The stock app's project-wide sequencer values an .xpj keeps in data.quantiser (sample-purist's Purist, kept in
     // SSEQ): Rec Quant on or off, and Time Correct's swing 50..75 % (its notes moved by Time Correct and its Note Repeat
     // swung). Q is every pattern's division. Melodee sets none.

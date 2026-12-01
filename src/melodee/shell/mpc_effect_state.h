@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -41,5 +42,12 @@ std::string write_flex_beat_state(const std::string& state, unsigned mix, bool q
 // The Pad value the stock app writes for pad `pad` (1-16) picked last: n / 16, but 0.03125 once a One Shot shape has
 // played its bar (a pad 2-16 in One Shot).
 double flex_beat_pad_value(unsigned pad, bool loop);
+
+// The stock app's Compressor (Shift + Pad 5) as its insert "Color Compressor" keeps it: after "ACVS" and the name, a
+// version (1) and a count (6) at bytes 72 and 76, then Attack, Release, Amount, In Boost, Color and Bypass as floats
+// 0..1. False when the state is not one.
+bool read_color_compressor_state(const std::string& state, std::array<float, 6>& values);
+// The state with the six values written in, every other byte as it was; "" when the state is not one.
+std::string write_color_compressor_state(const std::string& state, const std::array<float, 6>& values);
 
 } // namespace melodee
