@@ -54,6 +54,8 @@
 #include "melodee/engine/plugin_engine.h"
 #include "melodee/engine/punch.h"
 #include "melodee/engine/pad_fx_info.h"
+#include "melodee/engine/flex_shapes.h"
+#include "melodee/shell/mpc_effect_state.h"
 #include "melodee/model/mod_matrix.h"
 #include "melodee/engine/arp.h"
 #include "melodee/model/note_edits.h"
@@ -11821,6 +11823,118 @@ void recall_lengths() {
     std::puts("recall lengths ok");
 }
 
+// The stock MPC Sample's Flex Beat (engine/flex_shapes.h; sample-purist reference/session-1/FINDINGS.md, "Flex Beat"):
+// its shapes' envelopes, a pad taking over at the next bar, One Shot for one bar, Mix, Quantize off.
+void stock_flex_shapes() {
+    CHECK(std::string(stock_flex_shape(0).name) == "Empty" && std::string(stock_flex_shape(1).name) == "Snare Repeat");
+    CHECK(std::string(stock_flex_shape(7).name) == "Rewind" && std::string(stock_flex_shape(15).name) == "Gate");
+    const auto& snare = stock_flex_shape(1);
+    // Holds: the value before a breakpoint until it comes (Snare Repeat plays 1, 1.75 and 2.5 quarters back).
+    CHECK(flex_envelope(snare.time, snare.time_count, 1.99) == 1.0f && flex_envelope(snare.time, snare.time_count, 2.0) == 0.875f);
+    CHECK(flex_envelope(snare.time, snare.time_count, 3.0) == 0.78125f && flex_envelope(snare.time, snare.time_count, 3.9) == 0.6875f);
+    const auto& trance = stock_flex_shape(6);
+    CHECK(flex_envelope(trance.volume, trance.volume_count, 0.1) == 1.0f && flex_envelope(trance.volume, trance.volume_count, 0.2) == 0.0f);
+    CHECK(flex_envelope(trance.volume, trance.volume_count, 0.3) == 1.0f);
+    // Rev Pattern's first quarter: a straight line from 1 to 0.75 (backwards at the speed it came).
+    const auto& reverse = stock_flex_shape(14);
+    CHECK(std::fabs(flex_envelope(reverse.time, reverse.time_count, 0.5) - 0.875f) < 1e-6f);
+    // Rewind's curve: from 1 to 0 over the bar, fast first (the stock app's curve 7 at tension 0.5).
+    const auto& rewind = stock_flex_shape(7);
+    const float r1 = flex_envelope(rewind.time, rewind.time_count, 1.0), r2 = flex_envelope(rewind.time, rewind.time_count, 2.0);
+    CHECK(r1 > 0.45f && r1 < 0.48f && r2 > 0.24f && r2 < 0.28f && flex_envelope(rewind.time, rewind.time_count, 3.999) < 0.01f);
+
+    // Played: a quarter of 1000 frames at 44.1 kHz, a bar of 4. Snare Repeat picked in bar 0 with Quantize on plays bar
+    // 1: x 2-2.75 plays from a quarter back, the envelope 55.5 frames ahead of the notes.
+    auto signal = [](int64_t n) { return float(std::sin(double(n) * 0.0123) * 0.5 + std::sin(double(n) * 0.00071) * 0.3); };
+    const double quarter = 1000;
+    auto run = [&](FlexShapes& fx, int64_t frames, std::vector<float>& out, int64_t pick_at, unsigned pad) {
+        out.assign(size_t(frames), 0);
+        std::vector<float> l(64), r(64);
+        for (int64_t at = 0; at < frames; at += 64) {
+            for (int64_t i = 0; i < 64; ++i) { l[size_t(i)] = r[size_t(i)] = signal(at + i); }
+            if (at == pick_at) fx.pick(pad);
+            fx.process(l.data(), r.data(), 64, true, double(at) / quarter, quarter, 4, 44100);
+            for (int64_t i = 0; i < 64 && at + i < frames; ++i) out[size_t(at + i)] = l[size_t(i)];
+        }
+    };
+    {
+        FlexShapes fx;
+        std::vector<float> out;
+        run(fx, 13000, out, 1024, 1);
+        for (int64_t n : {200, 3000, 4500, 5900}) CHECK(out[size_t(n)] == signal(n));                 // bar 0, and bar 1 before x 2
+        for (int64_t n : {6100, 6500, 6600}) CHECK(std::fabs(out[size_t(n)] - signal(n - 1000)) < 1e-6f); // a quarter back
+        for (int64_t n : {7100, 7400}) CHECK(std::fabs(out[size_t(n)] - signal(n - 1750)) < 1e-4f);        // 1.75 quarters (between frames)
+        for (int64_t n : {7600, 7900}) CHECK(std::fabs(out[size_t(n)] - signal(n - 2500)) < 1e-6f);       // 2.5
+        for (int64_t n : {8100, 9000, 12000}) CHECK(out[size_t(n)] == signal(n));                      // One Shot: bar 2 as it comes
+        CHECK(fx.sounding() == 0);
+    }
+    {
+        FlexShapes fx; // Loop: every bar on; Mix 50: half as it comes, half the shape
+        fx.set_loop(true);
+        fx.set_mix(50);
+        std::vector<float> out;
+        run(fx, 13000, out, 1024, 1);
+        for (int64_t n : {6500, 10500}) CHECK(std::fabs(out[size_t(n)] - 0.5f * (signal(n) + signal(n - 1000))) < 1e-6f);
+        CHECK(fx.sounding() == 1);
+    }
+    {
+        FlexShapes fx; // Quantize off: at once, at its place in the bar (Snare Repeat's x 2.0-2.75 in bar 0)
+        fx.set_quantize(false);
+        std::vector<float> out;
+        run(fx, 5000, out, 1024, 1);
+        CHECK(std::fabs(out[2500] - signal(1500)) < 1e-6f && out[4500] == signal(4500));
+    }
+    {
+        FlexShapes fx; // stopped: nothing changes; a pad picked in One Shot is dropped
+        std::vector<float> l(64, 0.25f), r(64, 0.25f);
+        fx.pick(6);
+        fx.process(l.data(), r.data(), 64, false, 0, quarter, 4, 44100);
+        CHECK(l[10] == 0.25f && fx.sounding() == 0);
+    }
+}
+
+// The stock app's Flex Beat Player state (shell/mpc_effect_state.h): JUCE's base64 and XML numbers, the values read and
+// written as the stock app 1.4.0.8 wrote them (Mix 50 % "0.5", 76 % "0.7599999904632568", pad 7 in Loop "0.4375", pad 2 in
+// One Shot "0.03125", every slot's play_mode).
+void flex_beat_state() {
+    CHECK(state_xml_double(1.0) == "1.0" && state_xml_double(0.0) == "0.0" && state_xml_double(0.5) == "0.5");
+    CHECK(state_xml_double(double(0.76f)) == "0.7599999904632568" && state_xml_double(double(0.01f)) == "0.009999999776482582");
+    CHECK(state_xml_double(0.03125) == "0.03125" && state_xml_double(0.4375) == "0.4375" && state_xml_double(0.0625) == "0.0625");
+    for (size_t size : {1, 2, 3, 4, 5, 6, 119}) {
+        std::vector<uint8_t> bytes(size);
+        for (size_t i = 0; i < size; ++i) bytes[i] = uint8_t(i * 37 + 11);
+        const auto text = state_base64_encode(bytes);
+        CHECK(state_base64_decode(text) == bytes && text.size() == std::to_string(size).size() + 1 + (size * 8 + 5) / 6);
+    }
+    const std::string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <SVI8 version=\"1000\"><AUTOMATIONPARAMETERS version=\"1000\">"
+        "<PARAMETER index=\"0\" name=\"Dry/Wet\" value=\"1.0\"/><PARAMETER index=\"1\" name=\"Pad\" value=\"0.009999999776482582\"/>"
+        "<PARAMETER index=\"2\" name=\"Quantize\" value=\"1.0\"/></AUTOMATIONPARAMETERS><GB><GBDECK deck=\"0\"><GBSLOT slot=\"0\">"
+        "<options><value play_mode=\"0\"/><value advance_mode=\"1\"/></options></GBSLOT><GBSLOT slot=\"1\"><options><value "
+        "play_mode=\"0\"/><value advance_mode=\"1\"/></options></GBSLOT></GBDECK></GB></SVI8>";
+    std::vector<uint8_t> bytes {'A', 'C', 'V', 'S', 0, 0, 0, 0, 'V', 'C', '2', '!'};
+    for (unsigned b = 0; b < 4; ++b) bytes.push_back(uint8_t(xml.size() >> (8 * b)));
+    bytes.insert(bytes.end(), xml.begin(), xml.end());
+    const std::string tail {'\0', '\0', '\0', 'P', 'R', 'E', 'S', 'E', 'T', 'N', 'A', 'M', 'E', '\1', '\0', '\0', '\0'};
+    bytes.insert(bytes.end(), tail.begin(), tail.end());
+    const std::string state = state_base64_encode(bytes);
+    CHECK(mpc_state_xml(state) == xml);
+    auto read = read_flex_beat_state(state);
+    CHECK(read.found && read.mix == 1 && read.quantize && !read.loop && std::fabs(read.pad - 0.01) < 1e-6);
+    const std::string loop = write_flex_beat_state(state, 50, false, true, 16);
+    const std::string loop_xml = mpc_state_xml(loop);
+    CHECK(loop_xml.find("name=\"Dry/Wet\" value=\"0.5\"") != std::string::npos && loop_xml.find("name=\"Pad\" value=\"1.0\"") != std::string::npos);
+    CHECK(loop_xml.find("name=\"Quantize\" value=\"0.0\"") != std::string::npos && loop_xml.find("play_mode=\"0\"") == std::string::npos);
+    const auto after = state_base64_decode(loop);
+    CHECK(std::string(after.end() - long(tail.size()), after.end()) == tail);
+    read = read_flex_beat_state(loop);
+    CHECK(read.mix == 0.5 && !read.quantize && read.loop && read.pad == 1.0);
+    CHECK(mpc_state_xml(write_flex_beat_state(state, 76, true, true, 7)).find("value=\"0.7599999904632568\"/><PARAMETER index=\"1\" name=\"Pad\" value=\"0.4375\"") != std::string::npos);
+    CHECK(mpc_state_xml(write_flex_beat_state(state, 100, true, false, 2)).find("name=\"Pad\" value=\"0.03125\"") != std::string::npos);
+    CHECK(mpc_state_xml(write_flex_beat_state(state, 100, true, false, 1)).find("name=\"Pad\" value=\"0.0625\"") != std::string::npos);
+    CHECK(mpc_state_xml(write_flex_beat_state(state, 100, true, false, 0)).find("name=\"Pad\" value=\"0.009999999776482582\"") != std::string::npos);
+    CHECK(write_flex_beat_state("12.notastate", 50, true, true, 2).empty());
+}
+
 int main() {
     xpj_document_round_trip();
     xpj_upgrade_layout();
@@ -11830,6 +11944,8 @@ int main() {
     stock_steps();
     mpc_project_save_new_parts();
     mpc_project_save_stock_facts();
+    stock_flex_shapes();
+    flex_beat_state();
     mpc_project_save_sample_names();
     empty_pads_round_trip();
     bank_sets();

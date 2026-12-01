@@ -126,6 +126,7 @@ void EngineHost::reload(ProjectPack& pack, bool keep_loops) {
     for (auto& l : live) { l.pending.waiting = false; l.punch.stop(); l.punch.clear(); }
     for (auto& k : kept) { k.punch.clear(); k.target = 255; } // pad-fx C
     flex.clear(); flex_pad = 0; flex_waiting = false; flex_now.store(0, std::memory_order_relaxed);
+    if (stock_flex) { stock_flex->clear(); stock_flex->pick(0); }
     if (!keep_loops) for (auto& s : slots) s.loop_from = s.loop_ticks = 0; // another project: the last one's editor's loop is not its own
     load_state(pack.project, keep_loops);
     snap_mix = true; // its levels from the first block, not eased in from the last project's
@@ -210,6 +211,7 @@ void EngineHost::load_state(const Project& project, bool keep_loops) {
     // Pad FX's K1-K3 and Flex Beat's settings.
     mpc_params = project.pad_fx_params;
     flex_mode = project.flex.mode; flex_mix = project.flex.mix; flex_quantize = project.flex.quantize;
+    if (stock_flex) { stock_flex->set_loop(flex_mode); stock_flex->set_mix(flex_mix); stock_flex->set_quantize(flex_quantize); }
     song = project.song;
     global_tempo = project.tempo; swing = project.swing;
     seq_tempo = project.seq_tempo; pattern_tempo = project.pattern_tempo;
@@ -719,6 +721,16 @@ void EngineHost::apply(const Command& c) {
         break;
     }
     case Type::FlexBeat:
+        if (stock_flex) { // the stock app's: its own rules for when a pad takes over
+            switch (c.index) {
+            case 0: stock_flex->pick(unsigned(c.value) % flex_shape_pads); break;
+            case 1: flex_mode = uint8_t(c.value != 0); stock_flex->set_loop(flex_mode); break;
+            case 2: flex_mix = uint8_t(std::clamp<int>(c.value, 0, 100)); stock_flex->set_mix(flex_mix); break;
+            case 3: flex_quantize = c.value != 0; stock_flex->set_quantize(flex_quantize); break;
+            default: break;
+            }
+            break;
+        }
         switch (c.index) {
         case 0:
             flex_pad = uint8_t(c.value % int(flex_pads));
@@ -4061,15 +4073,20 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     }
     run_chain(master_chain, master_l, master_r, frames);
     if (punch_target == 255) punch.process(master_l, master_r, frames);
-    // Flex Beat over the whole master: a bar, then Empty again (One Shot) or the same again (Loop).
-    if (flex_pad && flex.on()) {
+    // Flex Beat over the whole master: a bar, then Empty again (One Shot) or the same again (Loop). Or the stock app's
+    // shapes, at the song's place in the bar.
+    if (stock_flex) {
+        const double bar_quarters = double(std::max(bar, 1u)) / ticks_per_quarter;
+        stock_flex->process(master_l, master_r, frames, fx_clock->playing, fx_clock->song, fx_clock->quarter, bar_quarters, dsp::sample_rate());
+        flex_now.store(stock_flex->sounding(), std::memory_order_relaxed);
+    } else if (flex_pad && flex.on()) {
         flex_left -= frames;
         if (flex_left <= 0) {
             if (flex_mode) start_flex();
             else { flex.stop(); flex_pad = 0; flex_now.store(0, std::memory_order_relaxed); }
         }
     }
-    flex.process(master_l, master_r, frames); // held or not: its history always holds what just played (run_live())
+    if (!stock_flex) flex.process(master_l, master_r, frames); // held or not: its history always holds what just played (run_live())
     run_live(255, master_l, master_r, frames);
     comp.process(master_l, master_r, frames); // the master compressor (Shift + Pad 5), before main volume
     if (loops.on()) { // the mix as a loop records it (as Resample hears it)

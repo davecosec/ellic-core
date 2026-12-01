@@ -17,7 +17,8 @@
 // no layer uses any more leaves both; the file itself is for the caller to copy into the project's data folder); a kit
 // track's level, pan, mute and solo; the tempo (the project's or each sequence's); a kit track's notes and its
 // sequences' lengths, a sequence made in the stock app's own shape the first time a pattern has notes; a pad's Offset and
-// Pad Link and a note's 16 Levels Tune pitch as the stock app 1.4.0.8 writes them. Whenever something is written the
+// Pad Link and a note's 16 Levels Tune pitch as the stock app 1.4.0.8 writes them; Flex Beat's Mix, Quantize, One Shot
+// or Loop and the pad picked last into each "Flex Beat Player" insert's state (shell/mpc_effect_state.h). Whenever something is written the
 // sequences are listed in the stock app's order (xpj_upgrade.h order_sequences). `map` follows what was written. A
 // change the file has no place for here (a new track, a step lock) is counted, not written.
 // Plain data: no JUCE, for the shell and the host tests.
@@ -25,6 +26,7 @@ namespace melodee {
 
 struct MpcSave {
     unsigned pads = 0, tracks = 0, patterns = 0, tempos = 0, sequences = 0; // parts written; sequences: made
+    unsigned effects = 0; // the stock app's inserts written (Flex Beat Player)
     unsigned left_out = 0; // changes not written: no place for them in the file yet
     // A sample file put on a pad, to copy into the project's data folder as `name` (its name there + ".wav", which the
     // samples lists and the layer give it).

@@ -14,6 +14,7 @@
 #include "melodee/engine/print_player.h"
 #include "melodee/engine/audio_player.h"
 #include "melodee/engine/effects.h"
+#include "melodee/engine/flex_shapes.h"
 #include "melodee/engine/pad_fx_info.h"
 #include "melodee/engine/punch.h"
 #include "melodee/engine/render_pool.h"
@@ -292,6 +293,11 @@ public:
     float compression() const { return comp.reduction_db(); } // dB the master compressor takes off now
     void compressor_activity(float& level_db, float& reduce_db) { comp.take_activity(level_db, reduce_db); } // the page's picture
     unsigned flex_playing() const { return flex_now.load(std::memory_order_relaxed); } // Flex Beat's pad playing, 0 Empty
+    // Flex Beat as the stock MPC Sample's (engine/flex_shapes.h) in place of Melodee's: its fifteen shapes, picks taken at
+    // the bar, One Shot for the bar. For an app replaying the stock app (sample-purist's Purist); called once, before
+    // the first block is rendered (it makes the shapes' history).
+    void use_stock_flex() { if (!stock_flex && !is_lean) stock_flex = std::make_unique<FlexShapes>(); }
+    bool stock_flex_on() const { return stock_flex != nullptr; }
     unsigned live_punches() const { return live_on.load(std::memory_order_relaxed); }  // Pad FX: a bit a live slot sounding
     unsigned kept_punches() const { return kept_on.load(std::memory_order_relaxed); }  // pad-fx C: a bit a kept slot sounding
     bool song_playing() const { return in_song.load(std::memory_order_relaxed); }
@@ -949,6 +955,7 @@ private:
     double flex_left = 0; // samples of its bar left
     void start_flex();
     std::atomic<unsigned> flex_now {0};
+    std::unique_ptr<FlexShapes> stock_flex; // use_stock_flex(): the stock app's shapes in place of `flex`
     PendingPunch pending;
     bool song_recording = false, punch_from_song = false, live_punch = false;
     uint32_t song_punch_until = 0; // the tick a song punch lets go

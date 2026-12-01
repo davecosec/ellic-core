@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/mpc_project.h"
+#include "melodee/shell/mpc_effect_state.h"
 #include "melodee/shell/mpc_wav_slices.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/engine/dsp.h"
@@ -794,6 +795,24 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
     // Each sequence keeps its own number on every track, as the MPC plays it (model/scene_links.h).
     keep_columns(project, patterns);
     if (sequences.count(current)) project.scene = uint8_t(current % pattern_count);
+
+    // The stock app's Flex Beat (Shift + Pad FX), for Purist: Mix, Quantize and One Shot or Loop from its insert on the
+    // outputs (shell/mpc_effect_state.h). Melodee reads its own Flex Beat's defaults.
+    if (stock_steps) [&] {
+        const auto* outputs = data["mixer"]["outputs"].getArray();
+        if (!outputs) return;
+        for (const auto& out : *outputs)
+            if (const auto* effects = out["mixable"]["inserts"]["effects"].getArray())
+                for (const auto& effect : *effects) {
+                    if (effect["plugin"]["description"]["name"].toString() != "Flex Beat Player") continue;
+                    const auto flex = read_flex_beat_state(effect["plugin"]["state"].toString().toStdString());
+                    if (!flex.found) continue;
+                    project.flex.mix = uint8_t(std::clamp(std::lround(flex.mix * 100), 0l, 100l));
+                    project.flex.quantize = flex.quantize;
+                    project.flex.mode = flex.loop ? 1 : 0;
+                    return;
+                }
+    }();
 
     // One time signature for every pattern, as in Melodee: the first sequence's.
     if (!sequences.empty()) {

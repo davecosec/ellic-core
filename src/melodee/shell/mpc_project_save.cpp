@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/mpc_project_save.h"
+#include "melodee/shell/mpc_effect_state.h"
 #include "melodee/shell/xpj_upgrade.h"
 #include "melodee/engine/sampler.h"
 #include <algorithm>
@@ -449,6 +450,23 @@ void map_sequences(Value& data, MpcProjectMap& map) {
     }
 }
 
+// Every insert named `name` (its plugin.description.name) under the mixer's outputs and the tracks' programs.
+template <class Fn> void each_insert(Value& data, const char* name, Fn fn) {
+    auto in_list = [&](Value* inserts) {
+        Value* effects = at(inserts, {"effects"});
+        if (!effects || !effects->is_array()) return;
+        for (auto& effect : effects->items) {
+            Value* plugin = effect.find("plugin");
+            const Value* named = at(plugin, {"description", "name"});
+            if (named && named->is_string() && named->text == name) fn(*plugin);
+        }
+    };
+    if (Value* outputs = at(&data, {"mixer", "outputs"}); outputs && outputs->is_array())
+        for (auto& out : outputs->items) in_list(at(&out, {"mixable", "inserts"}));
+    if (Value* tracks = data.find("tracks"); tracks && tracks->is_array())
+        for (auto& track : tracks->items) in_list(at(&track, {"program", "mixable", "inserts"}));
+}
+
 } // namespace
 
 void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Project& before, const PatternBank& before_patterns,
@@ -556,9 +574,22 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
         ++report.tempos;
     }
 
+    // Flex Beat (the stock app's Shift + Pad FX): its insert's Mix, Quantize, One Shot or Loop and the pad picked last.
+    const FlexSettings& fa = after.flex;
+    const FlexSettings& fb = before.flex;
+    if (fa.mode != fb.mode || fa.mix != fb.mix || fa.quantize != fb.quantize || fa.pad != fb.pad)
+        each_insert(*data, "Flex Beat Player", [&](Value& plugin) {
+            Value* state = plugin.find("state");
+            if (!state || !state->is_string()) return;
+            std::string written = write_flex_beat_state(state->text, fa.mix, fa.quantize, fa.mode != 0, fa.pad);
+            if (written.empty()) { ++report.left_out; return; }
+            state->set_string(std::move(written));
+            ++report.effects;
+        });
+
     // The sequences in the order the stock app writes them: it lists its map of every key at each write (1.4.0.8, seen
     // with a sequence made in projects of 13, 29 and 59), wherever a new one was made. Only when something was written.
-    if (report.pads || report.tracks || report.patterns || report.tempos || report.sequences || !report.copy.empty())
+    if (report.pads || report.tracks || report.patterns || report.tempos || report.sequences || report.effects || !report.copy.empty())
         if (xpj::order_sequences(*data)) map_sequences(*data, map);
 }
 
