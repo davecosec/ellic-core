@@ -478,9 +478,18 @@ struct Project {
     std::array<Track, track_count> tracks {};
     KnobFx knob_fx {};         // Knob FX (parity phase 7)
     // The stock app's Knob FX insert on the drum track's submix as an .xpj has it (sample-purist's Purist, kept in
-    // SKNB): its LP Filter at Freq and Res 0..1 (every stock project's: 1 and 0), heard on the kit under
-    // EngineHost::use_stock_pads() whether Knob FX is on or not, as the stock app plays it. Melodee sets none.
-    struct StockKnob { bool on = false; float freq = 1.0f, res = 0.0f; };
+    // SKN2): the effect of its list (engine/stock_knob_fx.h; every stock project's LP Filter at Freq 1 and Res 0), its
+    // values 0..1 in its state's order, and `bypass` when the insert is off (Knob FX's B3). Heard on the kit's pads
+    // that go through the submix under EngineHost::use_stock_pads(), whether Knob FX is on or not, as the stock app
+    // plays it. Melodee sets none.
+    struct StockKnob {
+        bool on = false, bypass = false;
+        uint8_t fx = 9;                     // stock_knob_fx_lp
+        std::array<float, 24> values {1.0f, 0.0f};
+        float freq() const { return values[0]; }
+        float res() const { return values[1]; }
+        bool operator==(const StockKnob& o) const { return on == o.on && bypass == o.bypass && fx == o.fx && values == o.values; }
+    };
     StockKnob stock_knob {};
     // The stock app's Compressor (Shift + Pad 5) as an .xpj keeps it, its "Color Compressor" insert on the outputs
     // (sample-purist's Purist, kept in SCMP): Attack, Release, Amount, In Boost, Color and Bypass, 0..1 each as the file

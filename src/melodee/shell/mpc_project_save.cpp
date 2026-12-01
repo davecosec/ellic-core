@@ -4,6 +4,7 @@
 #include "melodee/shell/mpc_effect_state.h"
 #include "melodee/shell/xpj_upgrade.h"
 #include "melodee/engine/sampler.h"
+#include "melodee/engine/stock_knob_fx.h"
 #include "melodee/model/scales.h"
 #include <algorithm>
 #include <cmath>
@@ -804,6 +805,46 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
                 state->set_string(std::move(written));
                 ++report.effects;
             });
+
+    // Knob FX (the stock app's insert on the drum track's submix): the effect picked, its values and Bypass. The stock app
+    // writes the effect into the input's insert, the submix's and the Submix 1 track's alike, Bypass into the last two.
+    if (after.stock_knob.on && !(after.stock_knob == before.stock_knob)) {
+        const auto& k = after.stock_knob;
+        const auto& fx = stock_knob_fx(k.fx);
+        auto write = [&](Value* effect, bool enable) {
+            Value* plugin = at(effect, {"plugin"});
+            Value* description = at(plugin, {"description"});
+            Value* state = at(plugin, {"state"});
+            if (!description || !state || !state->is_string()) { ++report.left_out; return; }
+            const Value* named = description->find("name");
+            const bool same = named && named->is_string() && stock_knob_fx_index(named->text, state->text) == int(k.fx);
+            if (!same) {
+                for (const char* key : {"name", "descriptiveName"}) if (Value* v = description->find(key)) v->set_string(fx.plugin);
+                if (Value* v = description->find("manufacturerName")) v->set_string(fx.maker);
+                if (Value* v = description->find("fileOrIdentifier")) v->set_string(fx.identifier);
+                if (Value* v = description->find("uid")) v->set_integer(fx.uid);
+            }
+            std::string written = write_stock_knob_state(k.fx, same ? state->text : std::string(fx.state), k.values);
+            if (written.empty()) { ++report.left_out; return; }
+            state->set_string(std::move(written));
+            if (enable) put_flag(effect->find("enable"), !k.bypass);
+            ++report.effects;
+        };
+        auto first = [](Value* inserts) -> Value* {
+            Value* effects = at(inserts, {"effects"});
+            return effects && effects->is_array() && !effects->items.empty() ? &effects->items[0] : nullptr;
+        };
+        if (Value* e = first(at(data, {"mixer", "input", "mixable", "inserts"}))) write(e, false);
+        if (Value* subs = at(data, {"mixer", "submixes"}); subs && subs->is_array() && !subs->items.empty())
+            if (Value* e = first(at(&subs->items[0], {"mixable", "inserts"}))) write(e, true);
+        if (Value* tracks = data->find("tracks"); tracks && tracks->is_array())
+            for (auto& track : tracks->items) {
+                const Value* name = track.find("name");
+                if (!name || !name->is_string() || name->text.rfind("Submix", 0) != 0) continue;
+                if (Value* e = first(at(&track, {"program", "mixable", "inserts"}))) write(e, true);
+                break;
+            }
+    }
 
     // The sequences in the order the stock app writes them: it lists its map of every key at each write (1.4.0.8, seen
     // with a sequence made in projects of 13, 29 and 59), wherever a new one was made. Only when something was written.

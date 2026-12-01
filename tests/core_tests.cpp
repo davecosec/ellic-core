@@ -54,6 +54,7 @@
 #include "melodee/engine/plugin_engine.h"
 #include "melodee/engine/punch.h"
 #include "melodee/engine/pad_fx_info.h"
+#include "melodee/engine/stock_knob_fx.h"
 #include "melodee/engine/flex_shapes.h"
 #include "melodee/engine/stock_pad.h"
 #include "melodee/engine/stock_comp.h"
@@ -11999,6 +12000,16 @@ void stock_pad_sound() {
     CHECK(ir(FilterKind::Bp2, 64 / 127.0f, 0.0f, {0.0221166499f, 0.0695366338f, 0.0625667125f, 0.0535325296f}));
     CHECK(ir(FilterKind::Bp4, 96 / 127.0f, 32 / 127.0f, {0.0f, 0.103039213f, 0.163648471f, 0.0977009982f, -0.038383849f}));
     CHECK(ir(FilterKind::Hp1, 0.29f, 0.0f, {0.989548087f, -0.0206853412f, -0.0202529393f, -0.019829575f}));
+    // The file's other types (the stock app's two-channel FilterS80 functions run on an impulse).
+    CHECK(kind_of_type(1) == FilterKind::Lp1 && kind_of_type(6) == FilterKind::Hp1 && kind_of_type(22) == FilterKind::Bb8);
+    CHECK(kind_of_type(29) == FilterKind::Classic && kind_of_type(23) == FilterKind::Off && kind_of_type(0) == FilterKind::Off);
+    CHECK(ir(FilterKind::Lp1, 0.5f, 0.0f, {0.0861133561f, 0.0786978453f, 0.071920909f, 0.0657275617f, 0.0600675382f}));
+    CHECK(ir(FilterKind::Lp6, 0.5f, 0.25f, {0.0f, 0.0f, 0.0f, 5.48172565e-08f, 5.82949269e-07f}));
+    CHECK(ir(FilterKind::Hp8, 0.4f, 0.5f, {0.968794107f, -0.108295783f, -0.114094391f, -0.115350626f, -0.114076138f}));
+    CHECK(ir(FilterKind::Bp6, 0.6f, 0.3f, {0.0f, 0.000329122064f, 0.00370176323f, 0.00974686537f, 0.0169678014f}));
+    CHECK(ir(FilterKind::Bs2, 0.5f, 0.5f, {0.494729161f, 0.231826678f, 0.106083646f, 0.0436642841f, 0.0129725551f}));
+    CHECK(ir(FilterKind::Bb2, 0.5f, 0.5f, {0.522401094f, 0.327236652f, 0.205394492f, 0.142551795f, 0.108929142f}));
+    CHECK(ir(FilterKind::Bs8, 0.6f, 0.2f, {0.854507685f, -0.401992172f, -0.280358255f, -0.166430593f, -0.073493354f}));
     CHECK(std::fabs(table_at(filter_tables(44100.0f).two_pole, 1.0f) - 1.7273485f) < 1e-5f); // 20 kHz
     // The envelope: worked out at the end of each 64 frames, a straight line there (attack 64: 0.018961 at frame 64).
     const float t64 = envelope_frames(64 / 127.0f, 44100.0f);
@@ -12053,9 +12064,10 @@ void stock_pad_sound() {
     project->samples.edit(0) = SampleRef {};
     std::snprintf(project->samples.edit(0).path, sizeof(SampleRef::path), "%s", "a.wav");
     project->tracks[0].engine = EngineKind::Sampler;
-    project->tracks[0].pads[3].sample = 0; project->tracks[0].pads[3].stock_hp1 = true;
+    project->tracks[0].pads[3].sample = 0; project->tracks[0].pads[3].stock_type = 6; project->tracks[0].pads[5].sample = 0; project->tracks[0].pads[5].stock_type = 23;
     project->tracks[0].pads[4].sample = 0; project->tracks[0].pads[4].stock_direct = true;
-    project->stock_knob = {true, 0.5f, 0.3f};
+    project->stock_knob.on = true; project->stock_knob.fx = 8; project->stock_knob.bypass = true;
+    project->stock_knob.values[0] = 0.5f; project->stock_knob.values[1] = 0.3f;
     project->stock_comp.on = true; project->stock_comp.insert_off = true;
     project->stock_comp.values = {0.7f, 0.2f, 0.25f, 0.0f, 1.0f, 0.0f};
     // A value between steps (velocitySensitivity 0.5: 63.5 / 127) plays as the file has it, shows step 64.
@@ -12066,9 +12078,9 @@ void stock_pad_sound() {
     auto back = std::make_unique<Project>();
     auto back_bank = std::make_unique<PatternBank>();
     CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
-    CHECK(back->tracks[0].pads[3].stock_hp1 && !back->tracks[0].pads[3].stock_direct && !back->tracks[0].pads[2].stock_hp1);
-    CHECK(back->tracks[0].pads[4].stock_direct && !back->tracks[0].pads[4].stock_hp1);
-    CHECK(back->stock_knob.on && back->stock_knob.freq == 0.5f && back->stock_knob.res == 0.3f);
+    CHECK(back->tracks[0].pads[3].stock_type == 6 && !back->tracks[0].pads[3].stock_direct && !back->tracks[0].pads[2].stock_type);
+    CHECK(back->tracks[0].pads[4].stock_direct && !back->tracks[0].pads[4].stock_type && back->tracks[0].pads[5].stock_type == 23);
+    CHECK(back->stock_knob == project->stock_knob && back->stock_knob.freq() == 0.5f && back->stock_knob.res() == 0.3f);
     CHECK(back->stock_comp == project->stock_comp);
     CHECK(back->tracks[0].pads[3].step_parts[size_t(StockValue::VelSense)] == -128 && back->tracks[0].pads[3].steps[size_t(StockValue::VelSense)] == 64);
     set_stock_step(back->tracks[0].pads[3], StockValue::VelSense, 65); // turned: on its step
@@ -12200,6 +12212,45 @@ void stock_compressor() {
     std::vector<float> same = in, same_r = in;
     comp.process(same.data(), same_r.data(), unsigned(same.size()));
     CHECK(same == in);
+}
+
+// The stock app's Knob FX list (engine/stock_knob_fx.h, stock run kf): its 28 effects, each insert's state as the stock
+// app writes it (an AIR effect's, a list of named values and JUCE's XML), the cards' text at the values read on its
+// screen, the entries sharing AIR Reverb told apart, and the filters' frequencies as the pad filter's cutoff.
+void stock_knob_fx_list() {
+    CHECK(std::string(stock_knob_fx(0).name) == "Delay" && std::string(stock_knob_fx(27).name) == "Tape Emulator");
+    CHECK(std::string(stock_knob_fx(stock_knob_fx_lp).plugin) == "LP Filter" && std::string(stock_knob_fx(6).short_name) == "Reverb Lrg");
+    // The stock app's own writes: Delay (AIR), Tape Delay (named values), Sample Delay (XML), K1-K3 and Shift + K1-K3 at
+    // CC 32, 64, 96, 16, 80, 112 written into the state it writes when the effect is picked.
+    const std::string set[3] {
+        "135.AMjUSA....PPIIEHDUFagkG.........................................................................A....n........nO35QA9....7C...vOtdTH+.........vO.....35Qg8CWOJzO..kTEMUQT4TPMUT.....",
+        "233.AMjUSA....P.L.........................fA.........Pjb4cUYzw0iB8iA.........XTYkQlXqA...7SA.........fTYgQVL...f+T..........HUVXjIC.....E..........RkEFYy.....PA.........fTYgQFM.....P..........REVav45Qg7iA.........LEbxUVXj45Qg8CA.........PUZsUF...nOD..........Uu4VY....+b..........W81cFwVczgqGE3C.PIUQSUDUNETSEE.....",
+        "274.AMjUSA....fUCISHxC...vyO30FafXWYxMWZu4VOhDiKvHBHk41XuQVZtcVOhTEUF0BNh7iOfvCTrU2Yo41TzEFck4COvElbg0FHoQVOhvTYlQGQkwVX4IBH1EFa0UVOh.iKwHSN4jSN4jSMxLSL1HCNzHxK9vCbgIWXsARZj0iHRk1YnQGQkwVX4IBH1EFa0UVOh.iK1HSN4jSN4jSMxLSL1HCNzHxK9vCbgIWXsARZj0iHLklaqQTYrEVdh.hcgwVck0iHv3BLh7hO7.WXxEVafjFY8HRUyU1Tg0FbrUVUtkFcyIBH1EFa0UVOh.iKvHxK9vyKPwVcmklaSQWXzUlO...TRUzTEQkSA0TQA....."};
+    const unsigned fxs[3] {0, 2, 3};
+    for (unsigned n = 0; n < 3; ++n) {
+        const unsigned fx = fxs[n];
+        std::array<float, stock_knob_values> v = stock_knob_defaults(fx), w {};
+        CHECK(write_stock_knob_state(fx, stock_knob_fx(fx).state, v) == stock_knob_fx(fx).state);
+        CHECK(read_stock_knob_state(fx, set[n], w));
+        CHECK(write_stock_knob_state(fx, stock_knob_fx(fx).state, w) == set[n]);
+    }
+    std::array<float, stock_knob_values> v = stock_knob_defaults(0);
+    CHECK(std::fabs(v[0] - 0.44f) < 1e-6f && v[1] == 1.0f && stock_knob_param(0, 0) == 0 && stock_knob_param(0, 2) == 9);
+    // The values the knobs set: hundredths of the CC.
+    CHECK(stock_knob_from_cc(0, 0, 32) == 0.25f && stock_knob_from_cc(0, 1, 16) == 0.13f && stock_knob_from_cc(0, 2, 127) == 1.0f);
+    // The cards as the stock app shows them.
+    CHECK(stock_knob_text(0, 0, 0.5f) == "2/4T" && stock_knob_text(0, 4, 0.25f) == "2.11 kHz" && stock_knob_text(0, 3, 0.5f) == "Off");
+    CHECK(stock_knob_text(8, 0, 0.5f) == "448" && stock_knob_text(9, 0, 0.5f) == "664" && stock_knob_text(10, 1, 0.5f) == "3.8");
+    CHECK(stock_knob_text(12, 2, 0.76f) == "1.91 s" && stock_knob_text(18, 5, 0.25f) == "-24.1 dB" && stock_knob_text(16, 0, 0.25f) == "1x12\"");
+    CHECK(stock_knob_text(14, 0, 0.76f) == "+52 %" && stock_knob_text(1, 1, 0.76f) == "76 %" && stock_knob_text(4, 0, 0.5f) == "62 ms");
+    CHECK(stock_knob_label(3, 2) == "-" && stock_knob_param(3, 3) == stock_knob_param(3, 0) && stock_knob_label(11, 3) == "Ratio");
+    // AIR Reverb's three entries told apart by the values no knob turns.
+    for (unsigned fx : {4u, 5u, 6u}) CHECK(stock_knob_fx_index("AIR Reverb", stock_knob_fx(fx).state) == int(fx));
+    CHECK(stock_knob_fx_index("LP Filter", stock_knob_fx(9).state) == 9 && stock_knob_fx_index("Nothing", "") == -1);
+    // The filters: LP's Freq 1 the pad filter's top, 0.5 its 664 Hz; HP's 0.5 448 Hz; the others none.
+    CHECK(stock_knob_cutoff(9, 1.0f) == 1.0f && std::fabs(stock_knob_cutoff(9, 0.5f) - 0.5068988f) < 1e-5f);
+    CHECK(std::fabs(stock_knob_cutoff(8, 0.5f) - 0.4498283f) < 1e-5f && stock_knob_filter_type(8) == 7 && stock_knob_filter_type(0) == 0);
+    std::printf("stock knob fx ok\n");
 }
 
 // The stock app's Pad FX (shell/mpc_effect_state.h Trigger FX, engine/pad_fx_info.h): values read and written, the
@@ -12501,6 +12552,7 @@ int main() {
     flex_beat_state();
     stock_compressor();
     stock_pad_fx_values();
+    stock_knob_fx_list();
     mpc_project_save_sample_names();
     empty_pads_round_trip();
     bank_sets();

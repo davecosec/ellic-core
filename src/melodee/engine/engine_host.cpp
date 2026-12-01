@@ -4,6 +4,7 @@
 #include <chrono>
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/engine_info.h"
+#include "melodee/engine/stock_knob_fx.h"
 #include "melodee/model/lane_value.h"
 #include "melodee/model/scales.h"
 #include <algorithm>
@@ -192,11 +193,34 @@ void EngineHost::stock_comp_apply() {
     stock_comp->set(c);
 }
 
-// The kits' Knob FX LP Filter as the project has it, at the device's rate now, its states cleared.
+// The kits' Knob FX insert as the project has it, at the device's rate now: a filter (HP, LP or BP Filter) its states
+// cleared, or Melodee's stand-in for the effect. None, or bypassed: its pads pass through as they are.
 void EngineHost::stock_knob_setup() {
     stock_knob_rate = dsp::sample_rate();
-    for (auto& slot : slots) // none: its pads pass through as they are (FilterKind::Off)
-        slot.stock_knob.start(stock_knob.on ? stock::FilterKind::Lp4 : stock::FilterKind::Off, stock_knob.freq, stock_knob.res, stock_knob_rate);
+    const auto& k = stock_knob;
+    const int type = k.on && !k.bypass ? stock_knob_filter_type(k.fx) : 0;
+    const auto kind = type ? stock::kind_of_type(type) : stock::FilterKind::Off;
+    const EffectKind effect = k.on && !k.bypass && !type ? stock_knob_fx(k.fx).melodee : EffectKind::None;
+    const int f = stock_knob_param(k.fx, 0), r = stock_knob_param(k.fx, 1); // a filter's Frequency and Resonance
+    const float cutoff = stock_knob_cutoff(k.fx, f >= 0 ? k.values[size_t(f)] : 1.0f), res = stock_knob_res(k.fx, r >= 0 ? k.values[size_t(r)] : 0.0f);
+    for (auto& slot : slots) {
+        if (!slot.stock_knob_io) continue;
+        slot.stock_knob.start(kind, cutoff, res, stock_knob_rate, true);
+        if (slot.stock_knob_effect.kind() != effect) slot.stock_knob_effect.set_kind(effect, pool);
+    }
+    stock_knob_apply();
+}
+
+void EngineHost::stock_knob_apply() {
+    const auto& k = stock_knob;
+    const auto params = stock_knob_melodee(k.fx, k.values);
+    const int f = stock_knob_param(k.fx, 0), r = stock_knob_param(k.fx, 1);
+    const float cutoff = stock_knob_cutoff(k.fx, f >= 0 ? k.values[size_t(f)] : 1.0f), res = stock_knob_res(k.fx, r >= 0 ? k.values[size_t(r)] : 0.0f);
+    for (auto& slot : slots) {
+        if (!slot.stock_knob_io) continue;
+        slot.stock_knob.aim(cutoff, res);
+        if (slot.stock_knob_effect.kind() != EffectKind::None) slot.stock_knob_effect.set_params(params);
+    }
 }
 
 void EngineHost::load_state(const Project& project, bool keep_loops) {
@@ -1564,6 +1588,7 @@ void EngineHost::render_engine(unsigned t, Slot& slot, unsigned at, unsigned fra
     else slot.engine->render(slot.buffer + at, frames);
     if (slot.engine == &slot.sampler) {
         slot.knob_pad_fed |= slot.sampler.knob_fed(); slot.send_pad_fed |= slot.sampler.sends_fed(); slot.sub_pad_fed |= slot.sampler.subs_fed();
+        slot.stock_knob_fed |= slot.sampler.stock_knob_fed();
     }
 }
 
@@ -3479,6 +3504,22 @@ void EngineHost::knob_command(const Command& c) {
     case 1: knob.set_param(c.pattern, c.value); knob_in.set_param(c.pattern, c.value); break;
     case 2: knob_heard = c.value & 1; knob_rec = (c.value & 2) != 0; break;
     case 3: knob_tracks = uint16_t(c.position); break;
+    case 5: // the stock app's Knob FX insert (use_stock_pads()): its effect, `position` 1 on, 2 bypassed; its values reset
+        stock_knob.on = c.position & 1; stock_knob.bypass = (c.position & 2) != 0;
+        if (c.value >= 0 && unsigned(c.value) < stock_knob_fx_count && stock_knob.fx != unsigned(c.value)) {
+            stock_knob.fx = uint8_t(c.value);
+            stock_knob.values = stock_knob_defaults(stock_knob.fx);
+        }
+        if (stock_pads) stock_knob_setup();
+        return;
+    case 6: stock_knob_low = uint16_t(c.value); return; // a value's low 16 bits
+    case 7: { // its high ones: value `pattern` of the insert's effect
+        const uint32_t bits = uint32_t(stock_knob_low) | (uint32_t(uint16_t(c.value)) << 16);
+        float v;
+        std::memcpy(&v, &bits, 4);
+        if (c.pattern < stock_knob.values.size() && v >= 0 && v <= 1) { stock_knob.values[c.pattern] = v; if (stock_pads) stock_knob_apply(); }
+        return;
+    }
     case 4: {
         if (c.track >= track_count || c.pattern > 3) break;
         auto& word = knob_pads[c.track][c.pattern / 2];
@@ -3691,6 +3732,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
             else slot.engine->render(slot.buffer + done, n);
             if (slot.engine == &slot.sampler) {
                 slot.knob_pad_fed |= slot.sampler.knob_fed(); slot.send_pad_fed |= slot.sampler.sends_fed(); slot.sub_pad_fed |= slot.sampler.subs_fed();
+        slot.stock_knob_fed |= slot.sampler.stock_knob_fed();
             }
             track_ns[t] += uint32_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         };
@@ -3793,8 +3835,13 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
             const float u = slot.engine->stereo() ? 1.0f : pan_centre;
             for (unsigned f = 0; f < frames; ++f) { slot.left[f] += slot.print_l[f] * u; slot.right[f] += slot.print_r[f] * u; }
         }
-        if (slot.stock_knob_io && slot.engine == &slot.sampler) { // the stock app's Knob FX insert: its pads, filtered, join the kit
+        if (slot.stock_knob_io && slot.engine == &slot.sampler) { // the stock app's Knob FX insert: its pads, through it, join the kit
             auto& io = *slot.stock_knob_io;
+            if (slot.stock_knob_effect.kind() != EffectKind::None) { // Melodee's stand-in; resting while it hears silence
+                if (slot.stock_knob_fed) slot.stock_knob_effect.process(io.l, io.r, frames);
+                else slot.stock_knob_effect.process_silent(io.l, io.r, frames);
+            }
+            slot.stock_knob_fed = false;
             for (unsigned f = 0; f < frames; ++f) {
                 float l = io.l[f], r = io.r[f];
                 slot.stock_knob.process(l, r);

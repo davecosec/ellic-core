@@ -26,6 +26,8 @@ const FilterTables& filter_tables(float rate) {
         t->two_pole[i] = std::sin(half) == 0 ? 0.0f : float(2.0 * (1.0 - std::cos(half)) / std::sin(half));
         const double w = hz * two_pi / sr;
         t->one_pole[i] = std::cos(w) == 0 ? 0.0f : float((1.0 - std::sin(w)) / std::cos(w));
+        const double c = std::cos(w);
+        t->low_one[i] = float(1.0 - ((2.0 - c) - std::sqrt((3.0 - c) * (1.0 - c))));
     }
     t->glide = float(std::exp(-two_pi * (1000.0 / (sr * 1.5))));
     for (auto& m : made)
@@ -42,18 +44,41 @@ float table_at(const std::array<float, 1025>& table, float cutoff) {
     return table[size_t(i)] + (at - float(i)) * (table[size_t(j)] - table[size_t(i)]);
 }
 
+namespace {
+using K = FilterKind;
+// Stages of a kind's state-variable filter (1 for the 2-pole types).
+unsigned stages(K kind) {
+    switch (kind) {
+    case K::Lp4: case K::Hp4: case K::Bp4: case K::Bs4: case K::Bb4: return 2;
+    case K::Lp6: case K::Hp6: case K::Bp6: case K::Bs6: case K::Bb6: return 3;
+    case K::Lp8: case K::Hp8: case K::Bp8: case K::Bs8: case K::Bb8: return 4;
+    default: return 1;
+    }
+}
+} // namespace
+
+FilterKind kind_of_type(int type) {
+    static constexpr K kinds[] {K::Off, K::Lp1, K::Lp2, K::Lp4, K::Lp6, K::Lp8, K::Hp1, K::Hp2, K::Hp4, K::Hp6, K::Hp8,
+                                K::Bp2, K::Bp4, K::Bp6, K::Bp8, K::Bs2, K::Bs4, K::Bs6, K::Bs8, K::Bb2, K::Bb4, K::Bb6, K::Bb8};
+    if (type == 29) return K::Classic;
+    return type > 0 && type < int(std::size(kinds)) ? kinds[type] : K::Off;
+}
+
 void Filter::coefficients(float cutoff, float reso, float& g_out, float& k_out, float& d_out) const {
     if (type == FilterKind::Hp1) { g_out = table_at(tables->one_pole, cutoff); k_out = d_out = 0; return; }
+    if (type == FilterKind::Lp1) { g_out = table_at(tables->low_one, cutoff); k_out = d_out = 0; return; }
     const float gg = table_at(tables->two_pole, cutoff);
-    const bool four = type == FilterKind::Lp4 || type == FilterKind::Hp4 || type == FilterKind::Bp4;
+    const unsigned n = stages(type);
     const float q = type == FilterKind::Classic ? reso * 15.0f + 0.8543307185173035f
-                  : four ? std::sqrt(reso * 7.5f + 0.5f) : reso * 7.5f + 0.5f;
+                  : n == 2 ? std::sqrt(reso * 7.5f + 0.5f) : n == 3 ? std::pow(reso * 7.5f + 0.5f, 1.0f / 3.0f)
+                  : n == 4 ? std::pow(reso * 7.5f + 0.5f, 0.25f) : reso * 7.5f + 0.5f;
     const float kk = 1.0f / q, h = gg * 0.5f;
     g_out = gg; k_out = kk; d_out = 1.0f / (h * (kk + h) + 1.0f);
 }
 
-void Filter::start(FilterKind kind, float cutoff, float reso, float rate) {
+void Filter::start(FilterKind kind, float cutoff, float reso, float rate, bool single) {
     type = kind;
+    one_channel = single;
     tables = &filter_tables(rate);
     sides[0] = sides[1] = Side {};
     if (type == FilterKind::Off) return;
@@ -75,7 +100,7 @@ float Filter::run(Side& s, float x, float gg, float kk, float dd) const {
         s.m = (s.m + x) * 0.5f;
         const float p = s.b1 + gg * s.a1;
         const float a = dg * (s.m - s.b1) + c * s.a1;
-        const float out = type == FilterKind::Bp2 ? a : type == FilterKind::Hp2 ? s.m - p - kk * a : p;
+        const float out = type == FilterKind::Bp2 ? a : type == FilterKind::Hp2 ? (one_channel ? x - kk * a - p : s.m - p - kk * a) : p;
         s.b1 = p + gg * a;
         s.a1 = dg * (x - p) + c * a;
         return out;
@@ -113,9 +138,83 @@ float Filter::run(Side& s, float x, float gg, float kk, float dd) const {
         s.x1 = x;
         return s.y;
     }
+    case FilterKind::Lp1: { // y = y2 + g (x + (1 - g) x1 + (g - 2) y2), y2 two frames back
+        const float y = s.y2 + (x + (1.0f - gg) * s.x1 + (gg - 2.0f) * s.y2) * gg;
+        s.y2 = s.y; s.y = y; s.x1 = x;
+        return y;
+    }
     case FilterKind::Off: break;
+    default: return cascade(s, x, gg, kk, dd);
     }
     return x;
+}
+
+// Stage i's band pass a and low pass b, two half steps a frame: the first fed the mean of this frame and the last half
+// step's (the low pass: the frame), the second the frame; each stage fed the one before's output of its kind (Band
+// Stop and Boost: the input less k times, or plus, the stages' band passes so far).
+float Filter::cascade(Side& s, float x, float gg, float kk, float dd) const {
+    const unsigned n = stages(type);
+    const float dg = dd * gg, c = 1.0f - (kk + gg) * dg;
+    std::array<float, 4> p {}, a1 {};
+    switch (type) {
+    case K::Lp6: case K::Lp8: {
+        for (unsigned i = 0; i < n; ++i) p[i] = s.b[i] + gg * s.a[i];
+        for (unsigned i = 0; i < n; ++i) a1[i] = dg * ((i ? s.b[i - 1] : x) - s.b[i]) + c * s.a[i];
+        for (unsigned i = 0; i < n; ++i) {
+            s.b[i] = a1[i] * gg + p[i];
+            s.a[i] = dg * ((i ? p[i - 1] : x) - p[i]) + c * a1[i];
+        }
+        return p[n - 1];
+    }
+    case K::Hp6: case K::Hp8: {
+        s.m = (s.m + x) * 0.5f;
+        float u = s.m;
+        for (unsigned i = 0; i < n; ++i) {
+            p[i] = s.b[i] + gg * s.a[i];
+            a1[i] = dg * (u - s.b[i]) + c * s.a[i];
+            u = u - kk * s.a[i] - s.b[i];
+        }
+        float v = x;
+        for (unsigned i = 0; i < n; ++i) {
+            const float h = v - kk * a1[i] - p[i];
+            s.a[i] = dg * (v - p[i]) + c * a1[i];
+            s.b[i] = a1[i] * gg + p[i];
+            v = h;
+        }
+        return v;
+    }
+    case K::Bp6: case K::Bp8: {
+        s.m = (s.m + x) * 0.5f;
+        for (unsigned i = 0; i < n; ++i) {
+            p[i] = s.b[i] + gg * s.a[i];
+            a1[i] = dg * ((i ? s.a[i - 1] : s.m) - s.b[i]) + c * s.a[i];
+        }
+        for (unsigned i = 0; i < n; ++i) {
+            s.b[i] = a1[i] * gg + p[i];
+            s.a[i] = dg * ((i ? a1[i - 1] : x) - p[i]) + c * a1[i];
+        }
+        return a1[n - 1];
+    }
+    default: { // Band Stop (the input less k a) and Band Boost (plus a)
+        const bool boost = type == K::Bb2 || type == K::Bb4 || type == K::Bb6 || type == K::Bb8;
+        s.m = (s.m + x) * 0.5f;
+        float u = s.m;
+        for (unsigned i = 0; i < n; ++i) {
+            p[i] = s.b[i] + gg * s.a[i];
+            a1[i] = dg * (u - s.b[i]) + c * s.a[i];
+            u = boost ? u + s.a[i] : u - s.a[i] * kk;
+        }
+        float v = x, out = n == 1 && !one_channel ? s.m : x; // one stage, two channels: the output from the mean, as High 2's
+        for (unsigned i = 0; i < n; ++i) {
+            out = boost ? out + a1[i] : out - a1[i] * kk;
+            const float next = boost ? v + a1[i] : v - a1[i] * kk;
+            s.a[i] = dg * (v - p[i]) + c * a1[i];
+            s.b[i] = a1[i] * gg + p[i];
+            v = next;
+        }
+        return out;
+    }
+    }
 }
 
 void Filter::process(float& left, float& right) {

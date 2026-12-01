@@ -14,14 +14,21 @@
 // types are a state-variable filter run twice a frame, the input of the first half step for most of them the mean of
 // the frame and the half step before; the coefficients glide to a new cutoff frame by frame. Classic is the 2-pole
 // low pass with its own Q. The one-pole high pass is the stock app's filter type 6, which its Filter page shows as Off.
+// The file's other types (Low 1, 6 and 8, High 6 and 8, Band 6 and 8, Band Stop and Band Boost 2-8) are the same
+// state-variable filter in 3 or 4 stages (the Q of each the n-th root of the 2-pole's), or Low 1's own one-pole form.
 namespace melodee::stock {
 
-enum class FilterKind : uint8_t { Off, Classic, Lp2, Lp4, Hp2, Hp4, Bp2, Bp4, Hp1 };
+enum class FilterKind : uint8_t { Off, Classic, Lp2, Lp4, Hp2, Hp4, Bp2, Bp4, Hp1,
+                                  Lp1, Lp6, Lp8, Hp6, Hp8, Bp6, Bp8, Bs2, Bs4, Bs6, Bs8, Bb2, Bb4, Bb6, Bb8 };
+// The kind a project file's filterType plays as (1-5 Low 1-8, 6-10 High 1-8, 11-14 Band 2-8, 15-18 Band Stop 2-8,
+// 19-22 Band Boost 2-8, 29 Classic); Off for none and for the model and vocal types (23-28), not made.
+FilterKind kind_of_type(int type);
 
 struct FilterTables {
     float rate = 0;
     std::array<float, 1025> two_pole {}; // 2 tan(pi f / 2 rate): the state-variable filter's g, run at twice the rate
     std::array<float, 1025> one_pole {}; // (1 - sin w) / cos w, w = 2 pi f / rate: the one-pole high pass
+    std::array<float, 1025> low_one {};  // c - 1 + sqrt((3 - c)(1 - c)), c = cos w: Low 1's coefficient
     float glide = 0;                     // the coefficients' glide a frame: exp(-2 pi 1000 / (1.5 rate))
 };
 // The tables at `rate` (made once a rate, kept; not for the audio thread's first call at a new rate).
@@ -31,17 +38,21 @@ float table_at(const std::array<float, 1025>& table, float cutoff);
 
 class Filter {
 public:
-    // Its type and values, the states cleared and the coefficients at once (a voice's start).
-    void start(FilterKind kind, float cutoff, float reso, float rate);
+    // Its type and values, the states cleared and the coefficients at once (a voice's start). `single`: as the stock
+    // app's one-channel functions run it (Knob FX's HP, LP and BP Filter), which High 2, Band Stop 2 and Band Boost 2
+    // give from the frame where its two-channel ones (a pad's) give from the mean of the frame and the half step before.
+    void start(FilterKind kind, float cutoff, float reso, float rate, bool single = false);
     // New values (a control tick): the coefficients glide there.
     void aim(float cutoff, float reso);
     void process(float& left, float& right);
     FilterKind kind() const { return type; }
 private:
-    struct Side { float a1 = 0, b1 = 0, a2 = 0, b2 = 0, m = 0, x1 = 0, y = 0; };
+    struct Side { float a1 = 0, b1 = 0, a2 = 0, b2 = 0, m = 0, x1 = 0, y = 0, y2 = 0; std::array<float, 4> a {}, b {}; };
     void coefficients(float cutoff, float reso, float& g, float& k, float& d) const;
     float run(Side& s, float x, float g, float k, float d) const;
+    float cascade(Side& s, float x, float g, float k, float d) const; // the 3- and 4-stage types and Band Stop / Boost
     FilterKind type = FilterKind::Off;
+    bool one_channel = false;
     const FilterTables* tables = nullptr;
     float g = 0, k = 0, d = 0, g_to = 0, k_to = 0, d_to = 0; // now (gliding) and where to
     Side sides[2];

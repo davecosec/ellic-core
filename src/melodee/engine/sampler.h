@@ -132,7 +132,7 @@ public:
     // sample with a note of its own plays from that note instead: k - set_keyed_root()'s key (model/scales.h keyed_root()).
     void set_keyed(bool on) { keyed = on; }
     // A kit's pads as the stock MPC Sample app plays them (sample-purist's Purist; engine/stock_pad.h): its pad filter
-    // (Classic wide open heard, the one-pole high pass of PadSound::stock_hp1), its envelopes, a balance for pan, the
+    // (Classic wide open heard, the file's other filter types of PadSound::stock_type), its envelopes, a balance for pan, the
     // kit's volume as a straight gain and the pitch in single precision. Off (Melodee): as before.
     void set_stock(bool on) { stock = on; }
     // Under set_stock(): where the kit's pads that pass the stock app's Knob FX insert play (not PadSound::stock_direct;

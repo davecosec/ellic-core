@@ -279,7 +279,7 @@ void SamplerEngine::aim(Voice& v, const PadSound& sound, const SampleZone* zone,
         using K = stock::FilterKind;
         static constexpr K kinds[] {K::Off, K::Classic, K::Lp2, K::Lp4, K::Hp2, K::Hp4, K::Bp2, K::Bp4};
         K kind = kinds[size_t(filter) % std::size(kinds)];
-        if (filter == PadFilter::Off && sound.stock_hp1 && v.levels_cutoff < 0) kind = K::Hp1;
+        if (filter == PadFilter::Off && sound.stock_type && v.levels_cutoff < 0) kind = stock::kind_of_type(sound.stock_type);
         v.stock_cutoff = at / 100.0f; v.stock_reso = pad_amount(sound, SV::Resonance) / 100.0f;
         v.stock_depth = pad_amount(sound, SV::FAmount) / 100.0f;
         if (kind != v.stock_filter.kind()) v.stock_filter.start(kind, v.stock_cutoff, v.stock_reso, device_rate);

@@ -790,12 +790,13 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         }
         w.end(at);
     }
-    // Kit pads' stock app values Melodee has no place for (sample-purist's Purist): the one-pole high pass
-    // (PadSound::stock_hp1, bit 0) and a route past Knob FX (stock_direct, bit 1); track, then pad and its bits.
+    // Kit pads' stock app values Melodee has no place for (sample-purist's Purist): the file's filter type shown as Off
+    // (PadSound::stock_type: bit 0 for 6, as older builds wrote it; bits 2-6 the type) and a route past Knob FX
+    // (stock_direct, bit 1); track, then pad and its bits.
     // Melodee sets none, so its files have no PSTK; older builds skip it.
     for (unsigned t = 0; t < track_count; ++t) {
         const auto& tr = project.tracks[t];
-        auto bits = [](const PadSound& p) { return unsigned(p.stock_hp1) | unsigned(p.stock_direct) << 1; };
+        auto bits = [](const PadSound& p) { return unsigned(p.stock_type == 6) | unsigned(p.stock_direct) << 1 | unsigned(p.stock_type & 31) << 2; };
         unsigned count = 0;
         for (const auto& pad : tr.pads) count += pad.used() && bits(pad);
         if (!count) continue;
@@ -804,13 +805,14 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && bits(tr.pads[n])) { w.u8(n); w.u8(bits(tr.pads[n])); }
         w.end(at);
     }
-    // The stock app's Knob FX insert (Project::stock_knob, sample-purist's Purist): Freq and Res, a float's bits each.
-    // Melodee sets none, so its files have no SKNB; older builds skip it.
+    // The stock app's Knob FX insert (Project::stock_knob, sample-purist's Purist): its effect, whether it is off, then
+    // its values, a float's bits each. Melodee sets none, so its files have no SKN2; older builds skip it (and read
+    // SKNB, the LP Filter's Freq and Res alone, from before).
     if (project.stock_knob.on) {
-        at = w.begin("SKNB");
-        uint32_t bits[2];
-        std::memcpy(&bits[0], &project.stock_knob.freq, 4); std::memcpy(&bits[1], &project.stock_knob.res, 4);
-        w.u32(bits[0]); w.u32(bits[1]);
+        at = w.begin("SKN2");
+        const auto& k = project.stock_knob;
+        w.u8(k.fx); w.u8(k.bypass ? 1 : 0); w.u8(uint8_t(k.values.size()));
+        for (float v : k.values) { uint32_t bits; std::memcpy(&bits, &v, 4); w.u32(bits); }
         w.end(at);
     }
     // The stock app's Compressor (Project::stock_comp, sample-purist's Purist): its six values, a float's bits each,
@@ -1291,13 +1293,28 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 const unsigned n = r.u8(), bits = r.u8();
                 if (!r.ok) break;
                 auto& pad = project->tracks[t].pads[n % sampler_pads];
-                pad.stock_hp1 = bits & 1; pad.stock_direct = (bits >> 1) & 1;
+                pad.stock_type = uint8_t(bits >> 2 ? bits >> 2 : bits & 1 ? 6 : 0); pad.stock_direct = (bits >> 1) & 1;
             }
         } else if (name == "SKNB") { // the stock app's Knob FX insert (sample-purist's Purist); without it none
             const uint32_t bits[2] {r.u32(), r.u32()};
             float freq = 1, res = 0;
             std::memcpy(&freq, &bits[0], 4); std::memcpy(&res, &bits[1], 4);
-            if (r.ok && freq >= 0 && freq <= 1 && res >= 0 && res <= 1) project->stock_knob = {true, freq, res};
+            if (r.ok && freq >= 0 && freq <= 1 && res >= 0 && res <= 1) {
+                project->stock_knob = {};
+                project->stock_knob.on = true; project->stock_knob.values[0] = freq; project->stock_knob.values[1] = res;
+            }
+        } else if (name == "SKN2") { // the stock app's Knob FX insert (sample-purist's Purist); without it none
+            Project::StockKnob k;
+            k.on = true;
+            k.fx = r.u8(); k.bypass = r.u8() != 0;
+            const unsigned count = r.u8();
+            for (unsigned n = 0; n < count && r.ok; ++n) {
+                const uint32_t bits = r.u32();
+                float v = 0;
+                std::memcpy(&v, &bits, 4);
+                if (n < k.values.size() && std::isfinite(v)) k.values[n] = std::clamp(v, 0.0f, 1.0f);
+            }
+            if (r.ok && k.fx < 28) project->stock_knob = k;
         } else if (name == "SCMP") { // the stock app's Compressor (sample-purist's Purist); without it none
             Project::StockComp c;
             for (auto& v : c.values) {

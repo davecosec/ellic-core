@@ -5,6 +5,7 @@
 #include "melodee/shell/mpc_wav_slices.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/engine/pad_fx_info.h"
+#include "melodee/engine/stock_knob_fx.h"
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/sample_data.h"
 #include "melodee/engine/sampler.h"
@@ -370,8 +371,12 @@ void read_pad(const juce::var& instrument, const juce::var& layer, unsigned slot
     pad.resonance = percent(number(filter, "filterResonance"));
     pad.filter_amount = percent(number(filter, "filterEnvelopeAmount"));
     pad.filter = filter_of(integer(filter, "filterType", 29));
-    // Type 6, the one-pole high pass: the stock app's Filter page shows it as Off and plays it (Purist plays it too).
-    if (stock && integer(filter, "filterType", 29) == 6) { pad.filter = PadFilter::Off; pad.stock_hp1 = true; }
+    // Type 6 (the one-pole high pass) and the types the stock app's Filter page has no name for: it shows them as Off
+    // and plays them (Purist plays them too: engine/stock_pad.h kind_of_type()).
+    if (stock) {
+        const int type = integer(filter, "filterType", 29);
+        if (type > 0 && type <= 28 && !stock_shown_filter(type)) { pad.filter = PadFilter::Off; pad.stock_type = uint8_t(type); }
+    }
     // Its route: 1 the drum track's submix (Knob FX's insert), else past it (a pad Knob FX leaves out, Resample Pad's).
     if (stock) pad.stock_direct = integer(mix["audioRoute"], "destination", 1) != 1;
     // Wide open: nothing to hear. The stock app shows it as Classic (every pad of its blank project), and K3 steps on from
@@ -940,8 +945,9 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
                 }
     }();
 
-    // The stock app's Knob FX insert, for Purist: the drum track's submix's LP Filter (every stock project has it, at
-    // Freq 1 and Res 0), which the stock app plays whether Knob FX is on or not.
+    // The stock app's Knob FX insert, for Purist: the effect of its list on the drum track's submix (every stock
+    // project has its LP Filter there, at Freq 1 and Res 0), which the stock app plays whether Knob FX is on or not,
+    // and passes by while the insert is off (Knob FX's Bypass).
     if (stock_steps) [&] {
         const auto* tracks = data["tracks"].getArray();
         if (!tracks) return;
@@ -949,15 +955,18 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             if (!track["name"].toString().startsWith("Submix")) continue;
             const auto& inserts = track["program"]["mixable"]["inserts"];
             const auto* effects = inserts["effects"].getArray();
-            if (!effects || !flag(inserts, "insertsEnabled", true)) return;
-            for (const auto& effect : *effects) {
-                if (effect["plugin"]["description"]["name"].toString() != "LP Filter" || !flag(effect, "enable", true)) continue;
-                const std::string state = effect["plugin"]["state"].toString().toStdString();
-                float freq = 1, res = 0;
-                if (!mpc_state_float(state, "Freq", freq) || !mpc_state_float(state, "Res", res)) continue;
-                project.stock_knob = {true, std::clamp(freq, 0.0f, 1.0f), std::clamp(res, 0.0f, 1.0f)};
-                return;
-            }
+            if (!effects || effects->isEmpty()) return;
+            const auto& effect = effects->getReference(0);
+            const std::string state = effect["plugin"]["state"].toString().toStdString();
+            const int fx = stock_knob_fx_index(effect["plugin"]["description"]["name"].toString().toStdString(), state);
+            if (fx < 0) return;
+            Project::StockKnob k;
+            k.on = true;
+            k.fx = uint8_t(fx);
+            k.bypass = !flag(inserts, "insertsEnabled", true) || !flag(effect, "enable", true);
+            k.values = stock_knob_defaults(unsigned(fx));
+            read_stock_knob_state(unsigned(fx), state, k.values);
+            project.stock_knob = k;
             return; // the first submix only: the drum track's
         }
     }();
