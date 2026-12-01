@@ -84,9 +84,8 @@ juce::var slice_json(int64_t start_frame, int64_t end_frame) {
 
 } // namespace
 
-SampleChop read_mpc_slices(const std::string& path, bool* own) {
+SampleChop read_mpc_slices(const std::string& path) {
     SampleChop chop;
-    if (own) *own = false;
     std::ifstream file(path, std::ios::binary);
     if (!file) return chop;
     const auto chunks = chunks_of(file);
@@ -131,7 +130,6 @@ SampleChop read_mpc_slices(const std::string& path, bool* own) {
         if (!is(c, "mlch")) continue;
         const auto ours = juce::JSON::parse(juce::String::fromUTF8(body_of(file, c).c_str()));
         if (!ours.isObject()) break;
-        if (own) *own = true;
         chop.mode = ChopMode(std::clamp(int(number(ours, "Type")), 0, int(ChopMode::Count) - 1));
         chop.amount = int16_t(number(ours, "Amount"));
         if (const auto* hand = ours["Hand"].getArray()) for (const auto& at : *hand) chop.hand.pin(model(double(at)));

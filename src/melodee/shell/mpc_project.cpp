@@ -595,7 +595,6 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
     unsigned used = 0;
     int raw_index = -1;
     std::map<std::string, unsigned> take_of; // an Audio track's file: its take number
-    std::map<unsigned, const juce::var*> chop_of; // stock_steps: each sample's chop type, its first pad's chopProperties
     const fs::path data_folder = where.parent_path() / (where.stem().string() + "_[ProjectData]");
     for (const auto& source : *tracks) {
         ++raw_index;
@@ -744,7 +743,6 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             if (slot < 0) { ++report.over_limit; continue; }
             report.missing += missing;
             read_pad(instrument, layer, unsigned(slot), layered ? 1.0 : samples.to_model(unsigned(slot)), track.pads[size_t(n)], layered, stock_steps);
-            if (stock_steps && !layered && instrument["chopProperties"].isObject()) chop_of.emplace(unsigned(slot), &instrument["chopProperties"]);
             // Play page's Pad Link (another pad of its bank) and Offset (the layer's), as the stock MPC Sample 1.4 writes them.
             track.pads[size_t(n)].link = mpc_link(number(instrument["simultPlayTargets"], "value0"), unsigned(n));
             if (!layered) track.pads[size_t(n)].offset = mpc_offset(number(layer, "offset"));
@@ -778,22 +776,8 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
     if (!used) return "Nothing to import";
     report.tracks = used;
     // Each file's chop, as the MPC keeps it in the WAV ("atem"): Chop on a pad of the whole file finds its slices.
-    for (unsigned n = 0; n < sample_slots; ++n) {
-        if (!project.samples[n].used() || project.samples[n].instrument()) continue;
-        bool own = false;
-        project.chops.edit(n) = read_mpc_slices(project.samples[n].path, &own);
-        // stock_steps: a chop the stock app made (no type of Melodee's in the file) has the type its pad's
-        // chopProperties give: chopMode 0 Manual, 1 Threshold (chopThreshold 0-100), 2 Regions (chopRegions).
-        const auto found = chop_of.find(n);
-        if (own || found == chop_of.end() || !project.chops[n].used()) continue;
-        const auto& props = *found->second;
-        auto& chop = project.chops.edit(n);
-        switch (integer(props, "chopMode")) {
-        case 1: chop.mode = ChopMode::Threshold; chop.amount = int16_t(std::clamp(integer(props, "chopThreshold"), 0, 100)); break;
-        case 2: chop.mode = ChopMode::Regions; chop.amount = int16_t(std::clamp(integer(props, "chopRegions", 16), 2, int(max_slices))); break;
-        default: chop.mode = ChopMode::Manual; chop.amount = 0; break;
-        }
-    }
+    for (unsigned n = 0; n < sample_slots; ++n)
+        if (project.samples[n].used() && !project.samples[n].instrument()) project.chops.edit(n) = read_mpc_slices(project.samples[n].path);
     report.sequences = unsigned(sequences.size());
 
     // The tempo: the project's own when it is on, else each sequence's.
