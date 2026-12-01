@@ -10396,6 +10396,13 @@ void stock_steps() {
         CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
         CHECK(own_step(back->tracks[2].pads[5], StockValue::FDecay) == 77 && back->tracks[2].pads[5].filter_decay == 61);
         CHECK(back->tracks[2].pads[6].steps == PadSound {}.steps && back->tracks[2].kit_step == 43 && kit_stock_step(back->tracks[2]) == 43);
+        // Fine Tune past Melodee's ±50 (the stock app's 90) in PFIN; within it, none.
+        project->tracks[2].pads[5].fine = 40; project->tracks[2].pads[6].fine = -50;
+        const auto within = save_project(*project, *bank);
+        CHECK(std::search(within.begin(), within.end(), "PFIN", "PFIN" + 4) == within.end());
+        project->tracks[2].pads[5].fine = 90; project->tracks[2].pads[6].fine = -70;
+        CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
+        CHECK(back->tracks[2].pads[5].fine == 90 && back->tracks[2].pads[6].fine == -70);
     }
 
     // Written as the stock app writes each step (the stock run's A01-A16), the tune in the sounding layer, the kit's

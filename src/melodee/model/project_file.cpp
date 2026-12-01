@@ -751,6 +751,19 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
             if (stepped(tr.pads[n])) { w.u8(n); for (auto s : tr.pads[n].steps) w.u8(s); }
         w.end(at);
     }
+    // Kit pads' Fine Tune past Melodee's ±50 cents (an MPC project's, the stock app's to ±90): track, then pad and cents.
+    // Older builds skip it and hold ±50, as every older file does.
+    for (unsigned t = 0; t < track_count; ++t) {
+        const auto& tr = project.tracks[t];
+        unsigned wide = 0;
+        for (const auto& pad : tr.pads) wide += pad.used() && std::abs(int(pad.fine)) > 50;
+        if (!wide) continue;
+        at = w.begin("PFIN");
+        w.u8(t); w.u8(wide);
+        for (unsigned n = 0; n < sampler_pads; ++n)
+            if (tr.pads[n].used() && std::abs(int(tr.pads[n].fine)) > 50) { w.u8(n); w.i16(tr.pads[n].fine); }
+        w.end(at);
+    }
     // Instruments' zones trimmed (round 3 "instrument C"): pad, slot, zone, cents, tenths of a dB. ZTRM names the slot
     // in a byte; the trims of an instrument in a slot past legacy_sample_slots go in ZTRX, the slot in two.
     for (unsigned t = 0; t < track_count; ++t)
@@ -1148,6 +1161,15 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             for (unsigned k = 0; k < keyed && r.ok; ++k) {
                 unsigned n = r.u8(), slot = r.u8(), key = r.u8();
                 if (n < mix_chain_count && slot < max_slots && key < fx_key_count) project->chain(n).slots[slot].key = uint8_t(key);
+            }
+        } else if (name == "PFIN") { // Fine Tune past ±50; without it the pads' ±50
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            unsigned wide = r.u8();
+            for (unsigned k = 0; k < wide && r.ok; ++k) {
+                unsigned n = r.u8();
+                const int fine = r.i16();
+                if (r.ok) project->tracks[t].pads[n % sampler_pads].fine = int8_t(std::clamp(fine, -99, 99));
             }
         } else if (name == "STPS") { // the stock app's steps (sample-purist's Purist); without it none
             unsigned t = r.u8();
