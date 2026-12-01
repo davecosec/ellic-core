@@ -13,8 +13,9 @@
 namespace melodee {
 
 // The file's slices as a chop (Manual) in the model's frames: its region the file's default slice (to 0: the end),
-// each slice its start and end (0: the end). Unused when the file has none or is not a WAV.
-SampleChop read_mpc_slices(const std::string& path);
+// each slice its start and end (0: the end). Unused when the file has none or is not a WAV. `own`: set when Melodee's
+// own chunk gave the type and amount (false: an MPC's chop, which says no type).
+SampleChop read_mpc_slices(const std::string& path, bool* own = nullptr);
 
 // The chop's slices written into the WAV file at `path` (its frames at the file's rate): the "atem" chunk's slices
 // replaced (its other values kept; one made when there is none) and the "slic" chunk written again; a chop with

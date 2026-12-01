@@ -9189,6 +9189,33 @@ void pad_flatten() {
         const auto after = hear(*after_project, {&tone, flat.get()}, 0, size_t(rate * 2));
         CHECK(same_after_attack(before, after, before.first.size()));
     }
+    { // The stock app's Resample Pad (sample-purist FINDINGS "Chop, Normalize and Flatten"): the pad's volume and pan
+      // kept in the render, the tail asked after its sound (to the block), and the pad back at the stock app's values.
+        auto project = std::make_unique<Project>();
+        tone_kit(*project, 0);
+        auto& pad = project->tracks[0].pads[0];
+        pad.end = 4410; pad.level = 80; pad.pan = -20; pad.pitch = 12; pad.filter = PadFilter::Lpf2; pad.cutoff = 55; pad.decay = 70;
+        auto p = std::make_unique<Project>(*project);
+        auto b = std::make_unique<PatternBank>();
+        flatten_project(*p, *b, 0, 0, true);
+        CHECK(p->tracks[0].pads[0].level == 80 && p->tracks[0].pads[0].pan == -20);
+        auto printer = std::make_unique<EngineHost>(EngineHost::Lean {2});
+        printer->load(*p, *b);
+        CHECK(printer->offer_sample(0, &tone));
+        std::vector<int32_t> o(256);
+        printer->render(o.data(), 128, 1); // the offer taken
+        const auto tail = int64_t(rate * 0.5f);
+        const PadAudio made = render_pad(*printer, 0, 0, p->tracks[0].pads[0], 0, uint64_t(rate * 30), flatten_most_tail, {}, 1.0f, tail);
+        const size_t played = size_t(2205.0 * rate / 44100); // an octave up: half as long
+        CHECK(made.error.empty() && made.loop_at < 0);
+        CHECK(made.left.size() >= played + size_t(tail) && made.left.size() <= played + size_t(tail) + 4 * EngineHost::block);
+        float late = 0;
+        for (size_t f = played + 4 * EngineHost::block; f < made.left.size(); ++f) late = std::max(late, std::fabs(made.left[f]));
+        CHECK(late < 1e-4f); // the tail kept silent as it is, not cut off
+        const PadSound back = stock_flattened_pad(pad, 1);
+        CHECK(back.sample == 1 && back.end == 0 && back.pitch == 0 && back.level == 100 && back.pan == 0 && back.filter == PadFilter::Classic
+              && back.steps[size_t(StockValue::Cutoff)] == 127 && back.cutoff == 100 && back.attack == 0 && back.filter_attack == 0 && back.decay == 70);
+    }
     { // Its own chain (an echo), its tail kept: at 0 dB centred it is the same to the bit, whatever the effect.
         auto project = std::make_unique<Project>();
         tone_kit(*project, 0);
