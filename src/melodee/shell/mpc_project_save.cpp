@@ -361,7 +361,7 @@ bool put_sample(Value& data, Value* program, Value* instruments, unsigned n, Mpc
     put(at_key(slice, "Start"), pad.start);
     const uint32_t length = pad.end || !frames ? 0 : frames(path); // a whole sample: its last frame, as the stock app writes it
     put(at_key(slice, "End"), pad.end ? double(pad.end) : length ? double(length - 1) : 0.0);
-    put(at_key(slice, "LoopStart"), pad.loop_start);
+    put(at_key(slice, "LoopStart"), pad.loop_point()); // under Loop Lock the Start, as the stock app writes a pad's new sample
     auto add = [&](Value* list) {
         if (!list || !list->is_array() || lists(*list, name)) return;
         Value entry = parsed(sample_template);

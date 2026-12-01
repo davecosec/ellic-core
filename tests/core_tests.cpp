@@ -9989,6 +9989,7 @@ void mpc_project_save_sample_names() {
     std::snprintf(after->samples.edit(2).path, sizeof(SampleRef::path), "%s", "/media/card/MPC-Sample/Samples/PT Tone.WAV");
     after->tracks[0].pads[0].sample = 2;
     after->tracks[0].pads[2].sample = 2;
+    after->tracks[0].pads[2].start = 4; // under Loop Lock (a pad's default): LoopStart the Start, as the stock app writes it
     MpcSave report;
     unsigned asked = 0;
     save_into_mpc_project(d, map, *before, *patterns, *after, *patterns, report, [](const std::string&) { return 10u; },
@@ -10000,6 +10001,8 @@ void mpc_project_save_sample_names() {
     CHECK(instruments[0].find("layersv")->items[0].find("sampleFile")->text == "PT Tone001.wav");
     CHECK(instruments[0].find("layersv")->items[0].find("sampleName")->text == "PT Tone001");
     CHECK(instruments[2].find("layersv")->items[0].find("sampleFile")->text == "PT Tone001.wav");
+    CHECK(instruments[2].find("layersv")->items[0].find("sliceInfo")->find("Start")->text == "4");
+    CHECK(instruments[2].find("layersv")->items[0].find("sliceInfo")->find("LoopStart")->text == "4");
     // Old (its layer had "Old.WAV") is in no layer now: gone from both lists; Kept stays on A2; the new one once each.
     auto paths = [](const Value* list) {
         std::vector<std::string> out;
