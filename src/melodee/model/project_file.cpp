@@ -855,8 +855,8 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         for (auto bits : s.from_song) w.u32(bits);
         w.end(at);
     }
-    // Kit pads' Fine Tune past Melodee's ±50 cents (an MPC project's, the stock app's to ±90): track, then pad and cents.
-    // Older builds skip it and hold ±50, as every older file does.
+    // Kit pads' Fine Tune past ±50 cents (to ±90, as the stock app's): track, then pad and cents. Older builds skip it
+    // and hold ±50, as every older file does.
     for (unsigned t = 0; t < track_count; ++t) {
         const auto& tr = project.tracks[t];
         unsigned wide = 0;
@@ -1110,6 +1110,7 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         else { at = w.begin("SMPX"); w.u16(n); }
         w.text(s.path); w.text(s.name);
         w.u8(uint8_t(s.root)); // its note, after what older builds read
+        w.u8(uint8_t(s.cents)); // and its cents off it, after that
         w.end(at);
     }
     if (prints)
@@ -2139,6 +2140,8 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             // Its note; a file from before has none, and its samples play as the C they always did.
             const int root = r.done() ? root_none : int(int8_t(r.u8()));
             ref.root = int8_t(root >= 0 && root < 12 ? root : root == root_unread ? root_unread : root_none);
+            const int cents = r.done() ? cents_unread : int(int8_t(r.u8()));
+            ref.cents = ref.root < 0 ? cents_unread : cents == cents_unread ? cents_unread : int8_t(std::clamp(cents, -50, 50));
         }
         if (!r.ok) return "damaged section " + name;
     }

@@ -435,6 +435,7 @@ inline void clear_trims(ZoneTrims& trims, unsigned pad) { for (auto& t : trims) 
 
 // SampleRef::root when no note is known: not looked for yet (its file still being read), or none (below).
 constexpr int8_t root_unread = -1, root_none = -2;
+constexpr int8_t cents_unread = -128; // SampleRef::cents of a note found by a build that did not keep cents
 
 struct SampleRef {
     char path[256] {};  // on the card; empty: free (255 characters: what a project file's text holds)
@@ -450,6 +451,10 @@ struct SampleRef {
     // the project: a pitch class, 0 C .. 11 B. root_none: no single note (a drum, a phrase, a chord, an instrument),
     // and every sample of a project saved before, which plays as a C as it did; root_unread until its file is read.
     int8_t root = root_unread;
+    // How far off that note it sits, -50 .. 50 cents (A = 440 Hz); 0 with no note. The TUNE page's tuner shows it
+    // and Shift + B1 sets the pad's Fine from it. Kept after the root; a file from before has cents_unread, found
+    // again when its file is next read.
+    int8_t cents = cents_unread;
     bool used() const { return path[0] != 0; }
     // A multisampled instrument, by what it is called: an .sfz, an MPC keygroup
     // program (.xpm, the MPC 3's .xty), a Logic EXS24 instrument (.exs), one

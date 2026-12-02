@@ -964,6 +964,29 @@ void audio_takes() {
     CHECK(!back_bank->at[6][0].audio.used());
 }
 
+// A sample's found note keeps its cents off it in SMPL, after the root; a note found before cents were kept stays
+// unread (found again when its file is next read); no note keeps none.
+void sample_cents_kept() {
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    auto set = [&](unsigned n, const char* path, int8_t root, int8_t cents) {
+        auto& ref = project->samples.edit(n);
+        std::snprintf(ref.path, sizeof(ref.path), "%s", path);
+        ref.root = root; ref.cents = cents;
+    };
+    set(0, "/card/Bass.wav", 9, -18);
+    set(1, "/card/Old.wav", 4, cents_unread);
+    set(2, "/card/Kick.wav", root_none, 0);
+    set(70, "/card/Far.wav", 11, 47); // SMPX
+    auto back = std::make_unique<Project>();
+    auto back_bank = std::make_unique<PatternBank>();
+    CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
+    CHECK(back->samples[0].root == 9 && back->samples[0].cents == -18);
+    CHECK(back->samples[1].root == 4 && back->samples[1].cents == cents_unread);
+    CHECK(back->samples[2].root == root_none && back->samples[2].cents == cents_unread);
+    CHECK(back->samples[70].root == 11 && back->samples[70].cents == 47);
+}
+
 void arrange() {
     // The song store: placing a clip cuts what it covers; splits keep both sides.
     Song song;
@@ -9801,17 +9824,25 @@ void sample_roots() {
     auto back_bank = std::make_unique<PatternBank>();
     CHECK(load_project(bytes, *back, *back_bank).empty());
     CHECK(back->samples[1].root == 9 && back->samples[3].root == root_none && back->samples[4].root == root_unread);
-    auto older = bytes; // as an older build wrote it: SMPL without the note after the name
-    for (size_t at = 8; at + 8 <= older.size();) {
-        uint32_t n = 0;
-        for (int k = 0; k < 4; ++k) n |= uint32_t(older[at + 4 + size_t(k)]) << (8 * k);
-        if (!std::memcmp(&older[at], "SMPL", 4)) {
-            older.erase(older.begin() + std::ptrdiff_t(at + 8 + n - 1));
-            --n;
-            for (int k = 0; k < 4; ++k) older[at + 4 + size_t(k)] = uint8_t(n >> (8 * k));
+    // As older builds wrote it: SMPL's last `drop` bytes gone (1: no cents after the note, 2: no note either).
+    auto older_by = [&](size_t drop) {
+        auto older = bytes;
+        for (size_t at = 8; at + 8 <= older.size();) {
+            uint32_t n = 0;
+            for (int k = 0; k < 4; ++k) n |= uint32_t(older[at + 4 + size_t(k)]) << (8 * k);
+            if (!std::memcmp(&older[at], "SMPL", 4)) {
+                older.erase(older.begin() + std::ptrdiff_t(at + 8 + n - drop), older.begin() + std::ptrdiff_t(at + 8 + n));
+                n -= uint32_t(drop);
+                for (int k = 0; k < 4; ++k) older[at + 4 + size_t(k)] = uint8_t(n >> (8 * k));
+            }
+            at += 8 + n;
         }
-        at += 8 + n;
-    }
+        return older;
+    };
+    auto older = older_by(1);
+    CHECK(older.size() < bytes.size() && load_project(older, *back, *back_bank).empty());
+    CHECK(back->samples[1].root == 9 && back->samples[1].cents == cents_unread); // its cents found again when read
+    older = older_by(2);
     CHECK(older.size() < bytes.size() && load_project(older, *back, *back_bank).empty());
     CHECK(back->samples[1].root == root_none && back->samples[4].root == root_none && std::string(back->samples[1].path) == "/card/Bass A.wav");
 }
@@ -12590,6 +12621,7 @@ void stock_song() {
 }
 
 int main() {
+    sample_cents_kept();
     xpj_document_round_trip();
     xpj_upgrade_layout();
     xpj_stock_writes();

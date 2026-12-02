@@ -77,6 +77,7 @@ struct LoadedSample {
     BeatGrid beats;          // its own tempo and beats, for Chop's Beats type
     AutoRead autos;          // what Chop's Auto type reads of its sound (engine/auto_chop.h)
     int8_t root = root_unread; // its note (SampleRef::root): a pitch class or root_none; root_unread until it is found
+    int8_t cents = 0;          // how far off that note it sits (SampleRef::cents), -50 .. 50
     bool ready = false;
     // A multisampled instrument: no frames of its own, so nothing to trim or chop.
     bool instrument = false;
@@ -264,6 +265,8 @@ public:
     Measure measure(unsigned n) const;
     // Slot n's note (LoadedSample::root) once the file at `path` is read there, else root_unread.
     int8_t root_of(unsigned n, const char* path) const;
+    // Slot n's cents off its note (LoadedSample::cents) once the file at `path` is read there, else 0.
+    int8_t cents_of(unsigned n, const char* path) const;
     // MIDI thread: where the pads on slot `n`'s long sample start, end and loop (44.1 kHz frames), for its chunks
     // there to be held, so a hit sounds at once (shell/stream_holds.h). Those before are let go. Kept for the slot
     // across reloads (SD card access) until asked again.
@@ -364,6 +367,7 @@ private:
         BeatGrid beats;
         AutoRead autos;
         int8_t root = root_none;
+        int8_t cents = 0;
         std::vector<float> peaks; // Shown::peaks
     };
     std::vector<ShapeRead> shapes_read; // under loaded_lock
