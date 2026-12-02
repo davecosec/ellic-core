@@ -856,8 +856,10 @@ void SamplerEngine::release_key(int key) {
             }
         }
     }
+    // The pad's own voices at this key's pitch alone: a KEYGROUP track's WAV and a 16 Levels pad play every key on one
+    // pad, and a key let go stopped the others held. A linked pad's (played at its own pitch) end with any press of it.
     for (auto& v : voices)
-        if (v.trigger == pad && v.pad >= 0 && v.held && (!v.zone || v.semis == semis)) { // a one shot plays on to its end (a loop until hit again)
+        if (v.trigger == pad && v.pad >= 0 && v.held && (v.pad != pad || v.semis == semis)) { // a one shot plays on to its end (a loop until hit again)
             v.held = false;
             if (v.gate) { v.env.gate(false); v.filter_env.gate(false); }
         }

@@ -5437,6 +5437,60 @@ void keygroup_split() {
     CHECK(soft < 0.4f * one && even > 0.8f * one);
 }
 
+// A KEYGROUP track of one WAV under Note On: two keys held, the one let go stops and the other plays on (a key let
+// go stopped every key of the pad). A kit pad in 16 Levels the same; its linked pad ends with any of its presses.
+void keygroup_wav_keys_apart() {
+    SampleData data;
+    data.frames = 3 * 44100;
+    for (uint32_t n = 0; n < data.frames; ++n) data.left.push_back(0.3f * std::sin(float(2 * M_PI * 220.0 * n / 44100)));
+    data.right = data.left;
+    SamplerEngine::Table table {};
+    table[1] = &data;
+    auto engine = std::make_unique<SamplerEngine>();
+    engine->set_samples(&table);
+    PadSound pad;
+    pad.sample = 1; pad.play = PadPlay::Gate; pad.release = 0; pad.mono = false;
+    engine->set_pad(0, pad);
+    engine->set_keyed(true);
+    std::vector<float> l(4000), r(4000);
+    auto level = [&] { // the renders add to what is there
+        std::fill(l.begin(), l.end(), 0.0f); std::fill(r.begin(), r.end(), 0.0f);
+        for (unsigned done = 0; done < l.size(); done += 128) engine->render_stereo(l.data() + done, r.data() + done, std::min(128u, unsigned(l.size()) - done));
+        return peak_of(l, 2000);
+    };
+    engine->note_on(60, 127);
+    const float one = level();
+    CHECK(one > 0.1f);
+    engine->note_on(62, 127);
+    CHECK(level() > 1.2f * one);
+    engine->note_off(62); // the other key plays on
+    const float left = level();
+    CHECK(left > 0.6f * one && left < 1.3f * one);
+    engine->note_off(60);
+    CHECK(level() < 0.01f);
+    engine->note_on(62, 127); engine->note_on(60, 127);
+    engine->note_off(60); // either key: the first pressed plays on too
+    CHECK(level() > 0.6f * one);
+    engine->note_off(62);
+    CHECK(level() < 0.01f);
+
+    // A kit: pad 1 in 16 Levels at two pitches, pad 2 linked to it. Pad 1's pitches end on their own; pad 2 (played
+    // at its own pitch by each press) ends with any of them.
+    engine->set_keyed(false);
+    engine->set_pad(1, pad);
+    pad.link = 2;
+    engine->set_pad(0, pad);
+    const int up = pad_note(int(sampler_first_note), 5), down = pad_note(int(sampler_first_note), -5);
+    engine->note_on(up, 127);
+    CHECK(level() > 1.2f * one); // pad 1 and pad 2
+    engine->note_on(down, 127);
+    level();
+    engine->note_off(down);
+    CHECK(level() > 0.6f * one); // pad 1 up plays on
+    engine->note_off(up);
+    CHECK(level() < 0.01f); // nothing left hanging
+}
+
 void keygroup_glide() {
     const double rate = dsp::sample_rate();
     auto rig = [](ZoneRig& r, bool mono, float glide) {
@@ -12626,6 +12680,7 @@ int main() {
     sampler_zones();
     keygroup_glide();
     keygroup_split();
+    keygroup_wav_keys_apart();
     live_pad_values();
     note_pitches();
     looper_engine();
