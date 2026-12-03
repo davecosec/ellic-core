@@ -53,7 +53,7 @@ PadFxBank::PadFxBank(bool buffers) : buffers(buffers) { set_values(defaults()); 
 
 bool PadFxBank::decoded(unsigned fx) {
     switch (fx) {
-    case Phaser: case Reverb: case Chorus: case Flanger: case Comb: case LpFilter: case HpFilter: case BpFilter: case RingMod: case LoFi: case BeatRepeat:
+    case HalfSpeed: case Phaser: case Reverb: case Chorus: case Flanger: case Comb: case LpFilter: case HpFilter: case BpFilter: case RingMod: case LoFi: case BeatRepeat:
     case RevStepper: case Delay:
         return true;
     default: return false;
@@ -90,6 +90,7 @@ void PadFxBank::prepare(float r) {
     flanger.prepare(rate);
     chorus.prepare(rate);
     reverb.prepare(rate, buffers);
+    half.prepare(rate, bpm, buffers);
     ph.clear();
     ph.gain = {ph.gain.target, ph.gain.target, 0};
     for (auto& w : wet) w.assign(buffers ? block : 0, 0.0f);
@@ -99,6 +100,7 @@ void PadFxBank::prepare(float r) {
 void PadFxBank::set_tempo(float b) {
     if (b <= 0 || b == bpm) return;
     bpm = b;
+    half.set_tempo(b);
     tempo_lengths();
 }
 
@@ -141,6 +143,8 @@ void PadFxBank::set_value(unsigned fx, unsigned n, float v) {
     if (fx == Phaser && n == 2) ph.range = (v * 100.0f) * 0.01f * 0.5f;
     if (fx == Chorus) chorus.set(n == 2 ? 3 : n, v); // K3 is its Feedback, 2 its Mix
     if (fx == Reverb) reverb.set(n == 0 ? 0 : n == 1 ? 4 : 3, v); // Pre-Delay, Decay, Diffusion
+    if (fx == HalfSpeed && n == 0) half.set(2, choice(v, 3) * 0.5f); // Speed: the part's Mode 0, 0.5, 1
+    if (fx == HalfSpeed && n == 1) half.set(9, v);                   // Mix
     tempo_lengths();
 }
 
@@ -189,7 +193,7 @@ void PadFxBank::process(float* l, float* r, unsigned frames) {
             if (!decoded(fx)) continue;
             auto& f = fxs[fx];
             // The AIR parts and the Phaser run in whole 64-frame calls in the stock app: a change waits for the next.
-            if (fx == Flanger || fx == Chorus || fx == Reverb || fx == Phaser) {
+            if (fx == Flanger || fx == Chorus || fx == Reverb || fx == Phaser || fx == HalfSpeed) {
                 if (start) f.live = f.on || f.mix.cur > 0;
                 if (f.live) run_air(fx, l, r, n, start);
                 continue;
@@ -241,6 +245,15 @@ void PadFxBank::run(unsigned fx, float* l, float* r, unsigned n) {
 void PadFxBank::run_air(unsigned fx, float* l, float* r, unsigned n, bool start) {
     auto& f = fxs[fx];
     if (fx == Phaser) { phaser(f, l, r, n, start); return; }
+    if (fx == HalfSpeed) { // the sound moved to the part's output by the mix alone, gliding a frame
+        half.process(l, r, wet[0].data(), wet[1].data(), n, start, phase64 + n == block);
+        for (unsigned i = 0; i < n; ++i) {
+            glide(f.mix.cur, f.mix.target, f.mix.step);
+            l[i] = fma(wet[0][i] - l[i], f.mix.cur, l[i]);
+            r[i] = fma(wet[1][i] - r[i], f.mix.cur, r[i]);
+        }
+        return;
+    }
     if (fx == Reverb) { // the wet sound added to the sound by amount x mix, both gliding a frame
         reverb.process(l, r, wet[0].data(), wet[1].data(), n, start);
         for (unsigned i = 0; i < n; ++i) {
@@ -428,85 +441,6 @@ void PadFxBank::beat_repeat(Fx& f, float* l, float* r, unsigned n) {
             Svf s = svf2(io[c][i], f.g, f.res, f.lp[c], f.bp[c]);
             io[c][i] = fma(s.lp1, 0.5f, s.lp2 * 0.5f);
         }
-    }
-}
-
-// Flanger (Air::H3M::VintageFlanger, prepare 0x415bdd0, setParameter 0x415bbf0, process 0x415b6f0 in the stock app):
-// one line for both sides read 0.1 + 0.7 (1 - Depth)^2 ms back plus a triangle LFO's sweep of 13.5 - 13.4 (1 -
-// Depth)^2 ms at 0.016 x 625^Rate Hz, the delay itself gliding at 25 Hz; fed back through a two-pole low pass at
-// 16 kHz of both sides' sum, its first state held at -exp(2.5 Headroom - 4.15) or above, and its DC taken out.
-// Feedback 0..0.91 feeds back 1.1 v, above that 1 + 1.5 (v - 0.91); above 0.6 the input drops by 1 - 3.125 (v -
-// 0.6)^2. Mix and that input gain glide by 32 / rate of the way a frame, set once a call.
-void PadFxBank::VintageFlanger::prepare(float r) {
-    rate = r;
-    inv = 1.0f / r;
-    k = inv * 32.0f; // the stock app's 64-frame calls: 32 x 64 / rate under 1
-    for (unsigned n = 0; n < 5; ++n) set(n, value[n]);
-    y1 = y2 = dc = 0;
-    coef = inv * 16000.0f;
-    length = 2 * int(rate * 0.015f);
-    line.assign(std::size_t(length) + 2, 0.0f);
-    at = 1;
-    phase = 0;
-    delay = base;
-    gain_cur = gain;
-    mix_cur = mix;
-    smooth = inv * 25.0f;
-}
-
-void PadFxBank::VintageFlanger::set(unsigned n, float v) {
-    if (n >= 5) return;
-    value[n] = v;
-    switch (n) {
-    case 0: inc = inv * (float(std::exp(double(v * 6.4377518f))) * 0.016f); break;
-    case 1: {
-        float d = (1.0f - v) * (1.0f - v);
-        base = fma(d, 0.0007f, 0.0001f) * rate;
-        width = rate * fma(-d, 0.0134f, 0.0135f);
-        break;
-    }
-    case 2:
-        feedback = v > 0.91f ? fma(v - 0.91f, 1.5f, 1.0f) : v * 1.1f;
-        gain = v >= 0.6f ? fma((v - 0.6f) * 3.125f, 0.6f - v, 1.0f) : 1.0f;
-        break;
-    case 3: floor = -float(std::exp(double(fma(v, 2.5f, -4.15f)))); break;
-    default: mix = v; break;
-    }
-}
-
-void PadFxBank::VintageFlanger::process(float* l, float* r, unsigned n, bool start) {
-    if (start) {
-        mix_step = (mix - mix_cur) * k;
-        if (std::fabs(mix_step) < 1e-6f) { mix_step = 0; mix_cur = mix; }
-        gain_step = (gain - gain_cur) * k;
-        if (std::fabs(gain_step) < 1e-6f) { gain_step = 0; gain_cur = gain; }
-    }
-    for (unsigned i = 0; i < n; ++i) {
-        dc = fma(smooth, fma(feedback, y1, -dc), dc);
-        float fb = fma(feedback, y1, -dc);
-        float x0 = l[i], x1 = r[i];
-        line[std::size_t(at)] = fma(x1, gain_cur, fb);
-        line[std::size_t(at - 1)] = fma(gain_cur, x0, fb);
-        gain_cur += gain_step;
-        float p = phase + inc;
-        if (p > 1.0f) p -= 1.0f;
-        phase = p;
-        float tri = p > 0.5f ? 1.0f - p : p;
-        delay = fma(smooth, fma(width, tri, base - delay), delay);
-        float frac = delay - std::trunc(delay);
-        int back = at - 1 + 2 * int(delay);
-        if (back - length >= 0) back -= length;
-        const float* d = &line[std::size_t(back)];
-        at -= 2;
-        float dl = fma(frac, d[2] - d[0], d[0]), dr = fma(frac, d[3] - d[1], d[1]);
-        if (at < 0) { line[std::size_t(length) + 1] = line[1]; line[std::size_t(length)] = line[0]; at = length - 1; }
-        float held = std::fmax(y1, floor);
-        float s = (((1e-8f - y2) + dl) + dr) - held - held;
-        y1 = fma(coef, s, held);
-        y2 = fma(coef, y1, y2);
-        l[i] = fma(mix_cur, dl - x0, x0);
-        r[i] = fma(mix_cur, dr - x1, x1);
-        mix_cur += mix_step;
     }
 }
 
@@ -762,6 +696,184 @@ void PadFxBank::phaser(Fx& f, float* l, float* r, unsigned n, bool start) {
         glide(p.gain.cur, p.gain.target, p.gain.step);
         l[i] *= p.gain.cur;
         r[i] *= p.gain.cur;
+    }
+}
+
+// Half Speed (Air::H3M::HalfSpeed, ctor 0x40f8440, prepare 0x40f8f60, tempo 0x40f6c50, setParameter 0x40f8b00, process
+// 0x40f6f80 in the stock app), as PadControlledH3Wrapper sets it up. The part reads the host's position only through
+// a factor nothing in Pad FX moves (its settings' position stays 0), so it plays the same whatever the transport does.
+namespace {
+constexpr float hs_speeds[3] {0.25f, 0.5f, 0.75f}; // Mode's three choices, frames read a frame
+constexpr float hs_beats = 4.0f;                    // Loop Length at the wrapper's 0.785714: the 12th of its 15 choices
+// The part's read at `p` frames back from the newest frame `at`: the line's mean over the frames the read passes
+// this frame (two at most), times 2.
+float hs_read(const std::vector<float>& line, int length, int at, float p, float speed) {
+    float whole = std::trunc(p);
+    int i = int(p) + at;
+    if (length < i) i -= length + 1;
+    float frac = p - whole, t = frac + speed;
+    float y0 = line[std::size_t(i)], y1 = line[std::size_t(i) + 1];
+    if (t <= 1.0f) {
+        float v = fma(fma(speed, 0.5f, frac), y1 - y0, y0);
+        return v + v;
+    }
+    float s = (t - 1.0f) * line[std::size_t(i) + 2];
+    s = fma(2.0f - speed, y1, s);
+    return fma((1.0f - p) + whole, y0, s);
+}
+} // namespace
+
+// The stock app's biquad as Half Speed sets it: a second-order low or high pass at w (cutoff / Nyquist) with its Q
+// parameter 1.414 (a Q of 0.707), the coefficients worked out in double and kept in single precision.
+void PadFxBank::HalfSpeedPart::Biquad::set(bool high_pass, float w) {
+    w = std::max(std::min(w, 0.99902f), 0.0001f);
+    float a = w * 3.1415927f;
+    float sn = float(std::sin(double(a))), cs = float(std::cos(double(a)));
+    double k = (double(sn * 1.414f) - 2.0) / (double(sn * 1.414f) + 2.0);
+    double m = 1.0 - k, c = double(cs) * m;
+    double g = (high_pass ? m + c : m - c) * 0.25;
+    b0 = float(g);
+    b1 = float(high_pass ? g * -2.0 : g + g);
+    b2 = float(g);
+    a1 = float(c);
+    a2 = float(k);
+}
+
+void PadFxBank::HalfSpeedPart::Biquad::run(float* x, unsigned n, unsigned ch) {
+    double* st = s[ch];
+    for (unsigned i = 0; i < n; ++i) {
+        double in = double(x[i]);
+        double y = std::fma(in, double(b0), st[0]);
+        double s0 = std::fma(in, double(b1), st[1]);
+        double s1 = double(a2) * y;
+        st[0] = std::fma(y, double(a1), s0);
+        st[1] = std::fma(in, double(b2), s1);
+        x[i] = float(y);
+    }
+}
+
+void PadFxBank::HalfSpeedPart::Biquad::flush() {
+    for (auto& c : s)
+        for (double& v : c)
+            if (std::fabs(v) < 1.0000000036274937e-15) v = 0;
+}
+
+void PadFxBank::HalfSpeedPart::prepare(float r, float bpm, bool buffers) {
+    rate = r;
+    inv = 1.0f / r;
+    float g = inv * 32.0f;
+    glide = g * 64.0f > 1.0f ? 1.0f / 64.0f : g;
+    length = int((720.0f / 50.0f + 0.5f) * r);
+    for (auto& l : line) l.assign(buffers ? std::size_t(length) + 3 : 0, 0.0f);
+    at = 0;
+    pos_a = pos_b = 0;
+    fade = 1;
+    fade_step = 0;
+    started = loop_late = false;
+    count = int(r);
+    // the settings' beat: bpm / 60 / rate, and frames a beat, in double
+    double beat = double(bpm) * 0.016666666666666666 / double(r);
+    bpf = float(beat);
+    spb = float(1.0 / beat);
+    smooth_step = 999.99994f / (float(std::exp(double(0.3f * 5.2983174f))) * r); // Smooth 0.3: 1 x 200^0.3 ms
+    high = {};
+    low = {};
+    high.set(true, (inv + inv) * 20.0f);                                               // HPF 0: 20 Hz
+    low.set(false, (inv + inv) * (float(std::exp(double(6.9077554f))) * 20.0f));      // LPF 1: 20 kHz
+    wet = wet_to;
+    dry = dry_to;
+    restart_step = 2.0f / (hs_beats * spb);
+    set_tempo(bpm);
+}
+
+// The wrapper's tempo call: the beat's frames from the tempo (doubled below 50 BPM) and the crossfade's step.
+void PadFxBank::HalfSpeedPart::set_tempo(float bpm) {
+    bpf = float(double(bpm) * 0.016666666666666666 / double(rate));
+    float b = bpm, k = 1.0f;
+    while (b < 50.0f) { b += b; k += k; }
+    tempo_scale = k;
+    spb = (rate * 60.0f) / b;
+    restart_step = 2.0f / (spb * hs_beats);
+}
+
+void PadFxBank::HalfSpeedPart::set(unsigned n, float v) {
+    if (n == 2) speed = hs_speeds[std::min(int(double(2.0f * v) + 0.5), 2)];
+    if (n == 9) {
+        float sq = v * v;
+        wet_to = fma(-sq, 0.5f, v);
+        dry_to = 1.0f - sq;
+    }
+}
+
+void PadFxBank::HalfSpeedPart::process(const float* l, const float* r, float* out_l, float* out_r, unsigned n,
+                                       bool start, bool end) {
+    if (start) {
+        auto step = [&](float& cur, float to) {
+            float s = (to - cur) * glide;
+            if (std::fabs(s) < 1e-6f) { cur = to; return 0.0f; }
+            return s;
+        };
+        wet_step = step(wet, wet_to);
+        dry_step = step(dry, dry_to);
+        // Not yet looping: the frames to the loop's next start, a loop on from the host's position (always 0 here).
+        int to = 0;
+        if (!started) {
+            loop_late = false;
+            to = int(hs_beats * spb + 0.5f);
+        }
+        if (count > int(block) || int(block) > to) count = to;
+        frame = 0;
+    }
+    float* out[2] {out_l, out_r};
+    for (unsigned i = 0; i < n; ++i, ++frame) {
+        if (--at < 0) {
+            at = length;
+            for (auto& c : line) { c[std::size_t(length) + 1] = c[0]; c[std::size_t(length) + 2] = c[1]; }
+        }
+        line[0][std::size_t(at)] = l[i];
+        line[1][std::size_t(at)] = r[i];
+        if (pos_a < float(length)) {
+            if (fade_step == 0) {
+                for (unsigned c = 0; c < 2; ++c) out[c][i] = hs_read(line[c], length, at, pos_a, speed);
+            } else {
+                float f = fade_step + fade, wa = 1, wb = 0;
+                if (f < 1.0f) { wb = 1.0f - f; fade = f; wa = f; }
+                else { fade = 1; fade_step = 0; }
+                out_l[i] = fma(hs_read(line[0], length, at, pos_b, speed), wb, hs_read(line[0], length, at, pos_a, speed) * wa);
+                out_r[i] = fma(1.0f - fade, hs_read(line[1], length, at, pos_b, speed),
+                               hs_read(line[1], length, at, pos_a, speed) * fade);
+            }
+            --count;
+            pos_a += speed;
+            pos_b += speed;
+            if (count > 0) continue;
+        } else {
+            out_l[i] = out_r[i] = 0;
+            count = -1;
+            pos_a += speed;
+            pos_b += speed;
+        }
+        if (fade_step != 0) { started = true; continue; }
+        // The loop starts again from the newest frame, the old read fading out; the next start a loop on.
+        fade_step = std::max(smooth_step, restart_step);
+        pos_b = pos_a;
+        pos_a = 0;
+        fade = 0;
+        loop_late = true;
+        started = false;
+        float beats = fma(float(frame), bpf, 0.0f) * tempo_scale;
+        float whole = spb * hs_beats, s = (hs_beats - std::fmod(beats, hs_beats)) * spb;
+        if (s < whole * 0.25f) s += whole;
+        else loop_late = false;
+        count = int(s + 0.5f);
+    }
+    for (unsigned c = 0; c < 2; ++c) { high.run(out[c], n, c); low.run(out[c], n, c); }
+    if (end) { high.flush(); low.flush(); }
+    for (unsigned i = 0; i < n; ++i) {
+        out_l[i] = fma(l[i], dry, out_l[i] * wet);
+        out_r[i] = fma(r[i], dry, out_r[i] * wet);
+        wet += wet_step;
+        dry += dry_step;
     }
 }
 

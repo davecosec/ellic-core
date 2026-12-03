@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+// The stock MPC Sample 1.4.0.8 app's AIR effect parts (Air::H3M::...) that Purist plays as the stock app does, for
+// sample-purist's Purist (its docs/PLAN.md, phase 7c; reference/session-1/FINDINGS.md "Knob FX: the AIR effects").
+// Each is the stock part's own steps in single precision with its fused multiply-adds, read from the stock app's
+// machine code and checked frame for frame against that code run on the Mac. Pad FX (stock_pad_fx.h) and the Knob FX
+// insert (KnobAir below) both use them. Melodee does not.
+//
+// A part's parameters are 0..1 as the stock app's AIR plug-in keeps them (the insert's state, in its order). The stock
+// app calls a part 64 frames at a time and its glides take a step a call, so `start` marks the first frames of a call.
+namespace melodee::stock {
+
+// AIR Flanger (Air::H3M::VintageFlanger). Parameters: Rate, Depth, Feedback, Headroom, Mix.
+struct VintageFlanger {
+    float rate = 44100, inv = 0, k = 0, smooth = 0, coef = 0;
+    float value[5] {0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+    float inc = 0, phase = 0, base = 0, width = 0, delay = 0, feedback = 0, floor = 0;
+    float gain = 1, gain_cur = 1, mix = 0.5f, mix_cur = 0.5f, y1 = 0, y2 = 0, dc = 0;
+    float mix_step = 0, gain_step = 0;
+    int length = 0, at = 1;
+    std::vector<float> line; // both sides, a frame's pair at a time, written downwards
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
+// AIR Phaser (Air::H3M::VintagePhaser). Parameters: Rate, Depth, Feedback, Offset, Offset Type, Model, Mix. Models
+// Vibe, Stone and Ninety: four first-order all-pass stages a side in pairs of two coefficients, fed back from the
+// fourth; Tron: six stages of one coefficient, fed back from the sixth less its DC. A triangle LFO moves the
+// coefficients once every 64 frames (linear between).
+struct VintagePhaser {
+    float rate = 44100, inv = 0, k = 0;
+    float value[7] {0.5f, 0.5f, 0.0f, 0.5f, 0.0f, 0.67f, 0.5f};
+    int model = 2, count = 1;
+    bool hz_offset = false;
+    float step = 0, offset_step = 0, offset_to = 1, offset = 1;
+    float lo = 0, span = 0, shape = 0;             // the LFO's exponent: lo + span x shape(phase)
+    float fb_to = 0, fb2_to = 0, fb = 0, fb2 = 0;   // the feedback (Tron's: fb2)
+    float wet = 0, dry = 1, phase = 0, phase_r = 0, dc_coef = 0;
+    float a[2] {}, a_step[2] {}, b[2] {}, b_step[2] {};
+    float wet_step = 0, dry_step = 0, fb_step = 0;
+    float s[2][8] {}; // a side's fed-back value, its stage states (Tron: six), Tron's DC
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    // `start`, `end`: the first and the last frames of one of the stock app's 64-frame calls.
+    void process(float* l, float* r, unsigned n, bool start, bool end);
+};
+
+// AIR Tube Drive (Air::H3M::TubeDrive). Parameters: Drive, Headroom, Saturation, Output. Each side: the input
+// with three times its high part above a one-pole (Saturation's cutoff) added, x the drive gain, less 0.22, held
+// within +-2 and through x + x^3 (-0.1025 + 0.002914 x^2); its DC taken out at 250 / rate; x the output gain, then a
+// quarter of it and three quarters of it through a second one-pole.
+struct TubeDrive {
+    float inv = 0, k = 0, dc_coef = 0;
+    float value[4] {0.0f, 0.5f, 0.5f, 0.5f};
+    float pre = 24, post = 1; // Headroom's drive and output scales
+    float drive_to = 0, out_to = 0, drive = 0, out = 0, c_to = 0, c = 0, c2_to = 0, c2 = 0;
+    float drive_step = 0, out_step = 0, c_step = 0, c2_step = 0;
+    float lp[2] {}, dc[2] {}, lp2[2] {};
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
+// AIR Ensemble (Air::H3M::Ensemble). Parameters: Rate, Depth, Delay, Shimmer, Width, Mix. One mono line of 50 ms fed
+// both sides' sum, read by three heads that follow three sine-and-triangle LFOs (their delays 1, 0.9 and 1.1 x Delay)
+// a step every 64 frames; out = the heads' sum +- Width x (first - second), plus the dry sound.
+struct Ensemble {
+    float rate = 44100, inv = 0, k = 0;
+    float value[6] {0.5f, 0.5f, 0.0f, 0.5f, 1.0f, 0.75f};
+    float step = 0, phase = 0;
+    float dry = 1, wet = 0, depth = 0, delay = 0, shimmer = 0, width = 0;           // now
+    float dry_to = 1, wet_to = 0, depth_to = 0, delay_to = 0, shimmer_to = 0, width_to = 0;
+    float dry_step = 0, wet_step = 0, width_step = 0;
+    float frac[3] {}, inc[3] {};
+    int read[3] {100, 100, 100}, at = 0, last = 0, count = 1;
+    std::vector<float> line;
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
+// AIR Noise Gate (Air::H3M::NoiseGate). Parameters: Threshold, Attack, Hold, Release, Depth, Denoise Filter,
+// Denoise Threshold. The gain opens while the sides' mean level is above the threshold (then 6 dB lower until Hold
+// runs out), rising by a step a frame (Attack), falling by a factor (Release), never under Depth. The Denoise Filter
+// (a band-split detector and a high shelf; off in every Knob FX state, no knob sets it) is not made.
+struct NoiseGate {
+    float rate = 44100;
+    float value[7] {0.6f, 0.25f, 0.25f, 0.25f, 1.0f, 0.0f, 0.5f};
+    float open = 1, close = 1, attack = 1, release = 0, floor = 0, thr = 1, gain = 1;
+    int hold = 0, count = 0;
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n);
+};
+
+// AIR Soft Clipper (Air::H3M::SoftClipper). Parameters: Drive, Curve (Shape), PostGain, Mix, OutLevel, ADAA,
+// StereoLink, ReleaseMode, ReleaseTime, TruePeakLim. Each side x Drive through a tanh, sine or two-segment curve (as a
+// gain f(x) / x), then a peak limiter at 1 (an intersample estimate with True Peak). ADAA (anti-aliasing) is not made:
+// no Knob FX knob sets it and every Knob FX state has it off.
+struct SoftClipper {
+    float inv = 0, k = 0;
+    float value[10] {0.5f, 0.0f, 1.0f, 1.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.35f, 0.0f};
+    int curve = 0;
+    bool link = false, release_mode = false, true_peak = false;
+    float knee = 0.5f, release = 0, attack = 0;
+    float drive_to = 0, out_to = 0, post_to = 0, wet_to = 0, dry_to = 0;          // targets
+    float drive = 0, out = 0, post = 0, wet = 0, dry = 0;                          // now
+    float drive_step = 0, out_step = 0, post_step = 0, wet_step = 0, dry_step = 0;
+    float gain[2] {1, 1}, limit = 1, last[2] {}, before[2] {};
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
+// AIR Filter, Knob FX's BP Filter (Air::H3M::SaturationFilter). Parameters: FilterType, FilterAlgorithm,
+// DistortionMode, DistortionGain, CutoffFrequency, ResonanceFactor, OutputGain. Made only as Knob FX sets it (Filter
+// Mode 0, Filter Type 5 of 0..22: a 4-pole band pass, Saturation Type 5 of 0..5, no drive, Output Gain 1): a ladder of
+// four one-pole stages with a soft clip on its input and its fed-back fourth stage, the band pass 2 x2 - 4 x3 + 2 x4,
+// x 4 through a DC trap, x 4.15. The stock part fades its output in over 30 ms from its start.
+struct SaturationFilter {
+    float rate = 44100, inv = 0;
+    float value[7] {0.0f, 0.21739131f, 1.0f, 0.0f, 0.5f, 0.5f, 1.0f};
+    float g_to = 0, q11 = 0, q = 0, c2c = 0, c30 = 4, c34 = 0, c40 = 1, c44 = 0, c48 = 0, c5c = 0;
+    float a4 = 0, a8 = 0, bc = 0, c0 = 0, cc = 0, d0 = 0;
+    float fade = 0, fade_step = 0, gain = 1;
+    int state = 4;
+    bool started = false;
+    struct Channel {
+        float cut = 0.01f, s[4] {}, fb_prev = 0, fb = 0, mix_prev = 0, hp1 = 0, d4 = 0, d8 = 0;
+        float bias = 0, bias2 = 0, held = 0, count = 0;
+        bool gliding = false;
+    } ch[2];
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+    float tick(Channel& c, float x) const;
+};
+
+// AIR Delay (Air::H3M::FinalDelay). Parameters: Time, Sync, L/R Ratio, Feedback, FdbkFilterFreq (Damp),
+// FdbkFilterReso, FdbkResoFreq, LowCut, Width, Mix. One interleaved line of 4 s a side; each side's head (Sync: a note
+// value at the tempo) through a one-pole low pass (Damp) and a peaking filter (Reso), a level follower holding the
+// fed-back sound under 0.7, then fed back into the line: crossed side to side at a ratio of 0.5, both sides from the
+// longer head otherwise. The wet sound narrowed by Width, high-passed (LowCut). A new time crossfades over 1 / 32 s.
+struct FinalDelay {
+    float rate = 44100, inv = 0, k = 0;
+    double bpm = 120, frames_per_beat = 22050; // the host's tempo, and frames a beat at it
+    float value[10] {0.44f, 1.0f, 0.5f, 0.4f, 1.0f, 0.0f, 0.5f, 0.0f, 1.0f, 0.5f};
+    bool sync = true, ratio_on = false;
+    int len = 0, at = 0;                                  // the line's length and the write place, in samples
+    int time_to[2] {}, time_new[2] {}, time[2] {};        // a side's head, in samples back (set, latched, now)
+    unsigned changes = 0, seen = 0;
+    float wet_to = 0, dry_to = 1, fb_value = 0, width_to = 0;
+    float wet = 0, dry = 1, fb = 0, width = 0, pos = 0, fade = 0;
+    float hp[2] {}, hp_c = 0, lp[2] {}, lp_c = 0, side_gain[2] {1, 1}, fb_scale = 1, level = 0, attack = 0, release = 0;
+    float peak_hz = 0, peak_a = 1;
+    float bq_to[5] {}, bq[5] {}, bq_k = 0, z[4] {};      // the peaking filter: b0 b1 b2 a1 a2, its states
+    // call-wide steps (set at a call's start)
+    float width_step = 0, dry_step = 0, wet_step = 0, fb_step = 0, fade_step = 0, pos_step = 0;
+    bool changing = false, ratio_now = false;
+    std::vector<float> line;
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void tempo(double bpm); // the host's tempo change
+    // `start`, `end`: the first and the last frames of one of the stock app's 64-frame calls.
+    void process(float* l, float* r, unsigned n, bool start, bool end);
+
+private:
+    void times();
+    void gains();
+    void design(bool reset);
+};
+
+// AIR Spring Reverb (Air::H3M::SpringReverb). Parameters: PreDelay, RevTime, LowCut, Diffusion, Width, Mix. Both
+// sides' sum, pre-delayed, through a spring's impulse response run at a third of the rate (two 4th-order 11 kHz low
+// passes around it, the response held between), a low shelf, four all-passes and four 0.2 s lines fed back into each
+// other; Width spreads two of their reads. A PreDelay change fades the reverb out and back in.
+struct SpringReverb {
+    struct Section { // the stock app's 4th-order low pass in double precision (0x4261740, 0x4261790 and its process)
+        double s[13] {};
+        void start(float cycles); // cutoff in cycles a frame
+        double tick(double x);
+    };
+    float rate = 44100, inv = 0, k = 0;
+    float value[6] {0.1f, 0.6f, 0.5f, 1.0f, 0.0f, 0.5f};
+    int a_size = 0, a_at = 0, b_size = 0, b_at = 0, predelay = 0, duck = 0, dec = 1, dec_n = 3, hist_at = 1, taps = 0;
+    bool pending = false;
+    float lp = 0, lc_to = 0, lc_gain_to = 0, lc = 0, lc_gain = 0, diff_a_to = 0, diff_b_to = 0, diff_a = 0, diff_b = 0;
+    float tap_c = 0, rt_to = 0, rt = 0, wet_to = 0, dry_to = 1, width_to = 0, wet = 0, dry = 1, width = 0;
+    float tap[4] {}, fir_out = 0, b_len = 0;
+    const float* ir = nullptr;
+    Section aa, post;
+    // call-wide steps and read offsets (set at a call's start)
+    float diff_a_step = 0, diff_b_step = 0, rt_step = 0, lc_step = 0, lc_gain_step = 0, width_step = 0, dry_step = 0, wet_step = 0;
+    int off_38 = 0, off_ap = 0, off[4] {}, off_b[5] {};
+    std::vector<float> a, b[4], hist;
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
+// The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
+// own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
+// the sound through; their caller plays Melodee's stand-in.
+class KnobAir {
+public:
+    static constexpr unsigned block = 64;
+    static bool decoded(unsigned fx);
+    KnobAir(); // sized for 96 kHz: no allocation after
+    void prepare(float rate);
+    void tempo(double bpm); // the host's tempo (tempo-synced effects)
+    // The effect and its values (count of them): the part set to them and its state cleared.
+    void start(unsigned fx, const float* values, unsigned count);
+    void set(unsigned n, float v);
+    unsigned effect() const { return fx; }
+    void process(float* l, float* r, unsigned n);
+    // A delay or reverb whose last block played above 1e-6 (the stock app's silence test, 0x40f6840): its echoes run on.
+    bool ringing() const { return ringing_; }
+
+private:
+    unsigned fx = ~0u, phase64 = 0;
+    float rate = 44100;
+    double bpm_ = 120;
+    bool ringing_ = false;
+    VintageFlanger flanger;
+    VintagePhaser phaser;
+    TubeDrive tube;
+    Ensemble ensemble;
+    NoiseGate gate;
+    SoftClipper clipper;
+    SaturationFilter bp;
+    FinalDelay delay;
+    SpringReverb spring;
+};
+
+} // namespace melodee::stock

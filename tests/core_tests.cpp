@@ -12429,7 +12429,7 @@ void stock_knob_fx_list() {
     CHECK(stock_knob_fx_index("LP Filter", stock_knob_fx(9).state) == 9 && stock_knob_fx_index("Nothing", "") == -1);
     // The filters: LP's Freq 1 the pad filter's top, 0.5 its 664 Hz; HP's 0.5 448 Hz; the others none.
     CHECK(stock_knob_cutoff(9, 1.0f) == 1.0f && std::fabs(stock_knob_cutoff(9, 0.5f) - 0.5068988f) < 1e-5f);
-    CHECK(std::fabs(stock_knob_cutoff(8, 0.5f) - 0.4498283f) < 1e-5f && stock_knob_filter_type(8) == 7 && stock_knob_filter_type(0) == 0);
+    CHECK(std::fabs(stock_knob_cutoff(8, 0.5f) - 0.4498283f) < 1e-5f && stock_knob_filter_type(8) == 7 && stock_knob_filter_type(0) == 0 && stock_knob_filter_type(10) == 0);
     std::printf("stock knob fx ok\n");
 }
 
@@ -12439,7 +12439,7 @@ void stock_knob_fx_list() {
 void stock_pad_fx_effects() {
     using stock::PadFxBank;
     CHECK(PadFxBank::decoded(14) && PadFxBank::decoded(9) && PadFxBank::decoded(2) && PadFxBank::decoded(1) && PadFxBank::decoded(15) &&
-          PadFxBank::decoded(3) && !PadFxBank::decoded(0));
+          PadFxBank::decoded(3) && PadFxBank::decoded(0) && !PadFxBank::decoded(10));
     auto run = [](PadFxBank& bank, std::vector<float>& l, std::vector<float>& r) {
         for (size_t at = 0; at < l.size(); at += 100) bank.process(&l[at], &r[at], unsigned(std::min<size_t>(100, l.size() - at)));
     };
@@ -12493,6 +12493,16 @@ void stock_pad_fx_effects() {
         CHECK(l[0] == 0.0898620114f && r[0] == -2.22637995e-25f && l[1] == 0.185129017f && l[5] == 0.0441412441f &&
               l[100] == 0.00416152086f && r[3000] == 2.09731713e-25f);
     }
+    { // Half Speed at its defaults (x2, Mix 100 %): an impulse on the left at frame 1000 comes back at half speed from
+      // frame 1999, through the part's 20 Hz high pass and 20 kHz low pass, as the stock app's Air::H3M::HalfSpeed
+      // gives it (run on the Mac); none of the sound itself is left
+        PadFxBank bank; bank.prepare(44100); bank.set_tempo(120); bank.set_amount(0, 1);
+        std::vector<float> l(4000), r(4000);
+        l[1000] = 1;
+        run(bank, l, r);
+        CHECK(l[1000] == 0 && l[1998] == 0 && l[1999] == 0.202907056f && l[2000] == 0.690823257f && l[2001] == 0.790563822f &&
+              l[2010] == -0.0082446821f && l[3999] == 9.33868505e-05f && r[2000] == 0);
+    }
     { // LoFi at full amount: Bitcrush 13 bits, a frame held 16 (Decimator 16.5); off, the sound as it comes
         PadFxBank bank; bank.prepare(44100); bank.set_amount(9, 1);
         std::vector<float> l(4000), r(4000);
@@ -12503,6 +12513,93 @@ void stock_pad_fx_effects() {
         PadFxBank off; std::vector<float> l2 = in, r2(4000);
         run(off, l2, r2);
         CHECK(l2 == in);
+    }
+}
+
+// The Knob FX insert's AIR effects (engine/stock_air.h): Phaser at its defaults (Ninety) and at Tron, Feedback 0.7,
+// Tube Drive, Ensemble, Delay, Spring Reverb and Noise Gate, an impulse each side, the frames as the stock app's parts give them (their code run on the Mac);
+// the insert in pieces of any size plays as in the stock app's 64-frame calls.
+void stock_knob_air() {
+    using stock::KnobAir;
+    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && KnobAir::decoded(7) && !KnobAir::decoded(9) && !KnobAir::decoded(1));
+    auto impulse = [](std::vector<float>& l, std::vector<float>& r) {
+        l.assign(4096, 0.0f); r.assign(4096, 0.0f); l[0] = 1; r[1000] = 0.5f;
+    };
+    std::vector<float> l, r;
+    {
+        stock::VintagePhaser p; p.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) p.process(&l[i], &r[i], 64, true, true);
+        CHECK(l[0] == 0.75f && l[1] == -1.7813314116210677e-05f && l[2] == 0.002603719010949135f && l[10] == 4.4965597112422984e-07f &&
+              r[0] == 7.499999732374363e-09f && r[1000] == 0.48321110010147095f && r[1001] == -0.27962982654571533f &&
+              r[1010] == -0.05295027047395706f && l[1000] == 1.4629931044396471e-08f);
+        stock::VintagePhaser t; t.prepare(44100); t.set(5, 1); t.set(2, 0.7f);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) t.process(&l[i], &r[i], 64, true, true);
+        CHECK(l[0] == 0.75f && l[5] == -0.04952246695756912f && l[300] == -7.919380550447386e-06f && r[1003] == -0.07801540195941925f);
+    }
+    { // Tube Drive at Drive 0.13, Headroom 0.63, Saturation 0.88 (Air::H3M::TubeDrive run on the Mac)
+        stock::TubeDrive d; d.prepare(44100); d.set(0, 0.13f); d.set(1, 0.63f); d.set(2, 0.88f);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) d.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.2704668939113617f && l[1] == -0.10312356054782867f && l[5] == -0.08262021839618683f && r[0] == -5.432733374277632e-09f &&
+              r[1000] == 0.25864508748054504f && r[1001] == -0.03591368719935417f && l[4000] == 8.272186278190929e-07f);
+    }
+    { // Ensemble at Rate 0.25, Delay 0.13, Shimmer 0.63, Width 0.88, Mix 0.76 (Air::H3M::Ensemble run on the Mac)
+        stock::Ensemble e; e.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.25f}, {2, 0.13f}, {3, 0.63f}, {4, 0.88f}, {5, 0.76f}}) e.set(n, v);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) e.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.43748903274536133f && r[0] == 0 && l[1052] == 0.036244846880435944f && r[1052] == 0.03624486178159714f &&
+              l[1104] == 0.004826992284506559f && r[1000] == 0.21478921175003052f && l[3000] == 8.063897780630214e-07f);
+    }
+    { // Delay with Sync off, Time 0.1 (903 frames), Feedback 0.5, Reso 0.4 at 0.3, Low Cut 0.2, Width 0.7, Mix 0.6
+      // (Air::H3M::FinalDelay run on the Mac); KnobAir in pieces of 100 frames plays the same
+        stock::FinalDelay d; d.value[1] = 0; d.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.1f}, {3, 0.5f}, {5, 0.4f}, {6, 0.3f}, {7, 0.2f}, {8, 0.7f}, {9, 0.6f}}) d.set(n, v);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) d.process(&l[i], &r[i], 64, true, true);
+        CHECK(l[0] == 0.9997387528419495f && l[1] == 0 && r[1000] == 0.40557703375816345f && r[1903] == 0.02577589638531208f &&
+              l[1903] == 0.20123976469039917f && l[1910] == 0.001854627626016736f && r[2808] == 0.0030776436906307936f &&
+              l[4000] == -2.0030916857649572e-05f);
+        KnobAir a; a.tempo(120);
+        float v[10] {0.44f, 0, 0.5f, 0.4f, 1, 0, 0.5f, 0, 1, 0.5f};
+        a.start(0, v, 10);
+        for (auto [n, x] : {std::pair<unsigned, float>{0, 0.1f}, {3, 0.5f}, {5, 0.4f}, {6, 0.3f}, {7, 0.2f}, {8, 0.7f}, {9, 0.6f}}) a.set(n, x);
+        std::vector<float> l2, r2;
+        impulse(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(l2 == l && r2 == r);
+    }
+    { // Spring Reverb at RevTime 0.5, Diffusion 0.63, Width 0.13, Mix 0.76 (Air::H3M::SpringReverb run on the Mac)
+        stock::SpringReverb sp; sp.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{1, 0.5f}, {3, 0.63f}, {4, 0.13f}, {5, 0.76f}}) sp.set(n, v);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) sp.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.7497622966766357f && r[1000] == 0.28908130526542664f && l[114] == -0.00010683623986551538f &&
+              l[115] == -0.0002430090244160965f && l[2000] == -0.0011823037639260292f && r[3000] == 0.0011247362708672881f &&
+              l[4095] == 0.0005710780387744308f);
+    }
+    { // Noise Gate at Threshold 0.9, Attack 0.3, Hold 0.05, Release 0.2, Depth 0.5 on a sine that stops (its code run on the Mac)
+        stock::NoiseGate g; g.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.9f}, {1, 0.3f}, {2, 0.05f}, {3, 0.2f}, {4, 0.5f}}) g.set(n, v);
+        l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+        for (size_t i = 0; i < 2000; ++i) { l[i] = float(0.3 * std::sin(double(i) * 0.05)); r[i] = l[i] * 0.5f; }
+        g.process(l.data(), r.data(), 4096);
+        CHECK(l[3] == 0.04343758523464203f && r[3] == 0.021718792617321014f && l[40] == 0.1790333390235901f &&
+              l[1999] == -0.0001646492164582014f && l[3000] == 0 && r[2500] == 0);
+    }
+    for (unsigned fx : {15u, 17u, 19u, 21u, 22u}) {
+        const float phaser[7] {0.25f, 0.5f, 0.63f, 0.5f, 0.0f, 0.13f, 0.76f}, flanger[5] {0.25f, 0.5f, 0.13f, 0.5f, 0.76f};
+        const float* values = fx == 22 ? flanger : phaser;
+        std::vector<float> l2, r2;
+        KnobAir a, b;
+        const unsigned count = fx == 21 || fx == 15 ? 7 : fx == 22 ? 5 : fx == 19 ? 6 : 4;
+        a.start(fx, values, count); b.start(fx, values, count);
+        impulse(l, r); impulse(l2, r2);
+        for (size_t i = 0; i < l.size(); i += 64) a.process(&l[i], &r[i], 64);
+        for (size_t i = 0; i < l2.size();) { unsigned n = unsigned(std::min<size_t>(37, l2.size() - i)); b.process(&l2[i], &r2[i], n); i += n; }
+        CHECK(l == l2 && r == r2 && (fx == 15 || l[0] != 1.0f));
     }
 }
 
@@ -12825,6 +12922,7 @@ void run_all() {
     stock_compressor_color();
     stock_pad_fx_values();
     stock_pad_fx_effects();
+    stock_knob_air();
     stock_pad_vocal();
     stock_knob_fx_list();
     mpc_project_save_sample_names();
