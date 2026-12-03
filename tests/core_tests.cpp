@@ -12426,7 +12426,7 @@ void stock_knob_fx_list() {
     CHECK(stock_knob_fx_index("LP Filter", stock_knob_fx(9).state) == 9 && stock_knob_fx_index("Nothing", "") == -1);
     // The filters: LP's Freq 1 the pad filter's top, 0.5 its 664 Hz; HP's 0.5 448 Hz; the others none.
     CHECK(stock_knob_cutoff(9, 1.0f) == 1.0f && std::fabs(stock_knob_cutoff(9, 0.5f) - 0.5068988f) < 1e-5f);
-    CHECK(std::fabs(stock_knob_cutoff(8, 0.5f) - 0.4498283f) < 1e-5f && stock_knob_filter_type(8) == 7 && stock_knob_filter_type(0) == 0);
+    CHECK(std::fabs(stock_knob_cutoff(8, 0.5f) - 0.4498283f) < 1e-5f && stock_knob_filter_type(8) == 7 && stock_knob_filter_type(0) == 0 && stock_knob_filter_type(10) == 0);
     std::printf("stock knob fx ok\n");
 }
 

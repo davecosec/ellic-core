@@ -43,7 +43,7 @@ template <unsigned N> constexpr Knob list(const char* label, int param, const ch
 // The filters as the stock app's screen shows their Freq: HP 10 x 2000^Freq Hz, LP 22 x (20000 / 22)^Freq Hz, BP
 // 55 x (20000 / 55)^Freq Hz (its Resonance a Q of 0.7071 x (20 / 0.7071)^Res); the file types played for them.
 constexpr float hp_hz[2] {10, 20000}, lp_hz[2] {22, 20000}, bp_hz[2] {55, 20000};
-constexpr int hp_type = 7, lp_type = 3, bp_type = 12; // High 2, Low 4 (stock's own); Band 4 for its AIR Filter (not stock's)
+constexpr int hp_type = 7, lp_type = 3; // High 2, Low 4 (stock's own); BP Filter is its AIR Filter (stock_air.h)
 
 const Knob& knob_of(unsigned fx, unsigned k) { return knobs[fx % stock_knob_fx_count][k % 6]; }
 
@@ -233,7 +233,7 @@ int stock_knob_fx_index(const std::string& plugin, const std::string& state) {
 
 int stock_knob_filter_type(unsigned fx) {
     const std::string name = stock_knob_fx(fx).plugin;
-    return name == "HP Filter" ? hp_type : name == "LP Filter" ? lp_type : name == "AIR Filter" ? bp_type : 0;
+    return name == "HP Filter" ? hp_type : name == "LP Filter" ? lp_type : 0;
 }
 
 float stock_knob_cutoff(unsigned fx, float freq) {
