@@ -3679,7 +3679,6 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
 #endif
     }
     blocks_seen.fetch_add(1, std::memory_order_relaxed);
-    stock_knob_playing = running; stock_knob_tick = tick_now; // the playhead at the block's start (the Knob FX insert's)
     if (stock_pads && stock_knob_rate != dsp::sample_rate()) stock_knob_setup(); // a new rate (its tables made in use_stock_pads())
     // Whether a monitor wanted USB-C in this block (direct monitoring plays it then), however the block ends.
     usb_wanted = false; usb_want_l = usb_want_r = 0;
@@ -3816,8 +3815,14 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     cut_count = 0;
     block_frames = frames;
     unsigned done = 0;
+    bool knob_placed = false;
     while (done < frames) {
         if (next_command <= done) next_command = take_commands(done, frames);
+        if (!knob_placed) { // the Knob FX insert's playhead (Pumper), as the stock app gives it: the tick the block's first
+            knob_placed = true; // frame is in (tick_now is the next to play, until_tick frames on), Play on this frame
+            stock_knob_playing = running && !count_left; // included; not during a count-in
+            stock_knob_tick = until_tick > 0 && tick_now ? tick_now - 1 : tick_now;
+        }
         unsigned n = std::min(frames, next_command) - done;
         bool held = false; // following MIDI clock in: the next tick waits for its pulse
         if (running) {
@@ -3947,6 +3952,26 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         slot.mix_l.aim(slot.gain * slot.pan_left * pan_balance, frames, snap_mix);
         slot.mix_r.aim(slot.gain * slot.pan_right * pan_balance, frames, snap_mix);
     }
+    // One dispatch a block renders each engine in its track's job, after the stock Knob FX insert has run: the kits
+    // whose pads go into it play their block first, so the insert hears this block's pads, not the last block's.
+    std::array<bool, track_count> played_first {};
+    if (whole && stock_knob_sum) {
+        std::array<uint8_t, track_count> kits {};
+        unsigned kit_count = 0;
+        for (unsigned i = 0; i < active; ++i) {
+            auto& slot = slots[sounding_tracks[i]];
+            if (slot.stock_knob_io && slot.engine == &slot.sampler) kits[kit_count++] = sounding_tracks[i];
+        }
+        auto kit_job = [&](unsigned i) {
+            unsigned t = kits[i];
+            auto t0 = std::chrono::steady_clock::now();
+            play_calls(t, slots[t], frames);
+            played_first[t] = true;
+            track_ns[t] += uint32_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        };
+        if (parallel && kit_count > 1) workers.run(kit_count, kit_job, true);
+        else for (unsigned i = 0; i < kit_count; ++i) kit_job(i);
+    }
     stock_knob_run(frames);
     auto chain_of = [&](unsigned t) {
         auto& slot = slots[t];
@@ -4019,9 +4044,11 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     // One dispatch a block: each track's engine over the whole block, its calls at their frames, then its chain.
     auto track_job = [&](unsigned i) {
         unsigned t = sounding_tracks[i];
-        auto t0 = std::chrono::steady_clock::now();
-        play_calls(t, slots[t], frames);
-        track_ns[t] += uint32_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        if (!played_first[t]) {
+            auto t0 = std::chrono::steady_clock::now();
+            play_calls(t, slots[t], frames);
+            track_ns[t] += uint32_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        }
         chain_job(i);
     };
     // The Looper beside them, one more job of the same run (roadmap P2): first when it took longer than the tracks'

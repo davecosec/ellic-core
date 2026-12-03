@@ -447,6 +447,34 @@ void host_sequencer() {
     CHECK(peak > 0.005f);
     CHECK(host.dropped() == 0);
 }
+// The stock app's Knob FX insert (use_stock_pads()): a kit's pads through it play on their tick's frame, one dispatch a
+// block or not (the insert ran before the kits' engines in their jobs and heard the block before, 128 frames late).
+void stock_knob_on_time() {
+    std::vector<float> heard[2];
+    for (bool whole : {true, false}) {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        tone_kit(*project, 0);
+        project->tempo = 1200;
+        put(bank->at[0][0], 0, uint8_t(sampler_first_note), 100);
+        EngineHost host;
+        host.set_one_dispatch(whole);
+        host.use_stock_pads();
+        host.load(*project, *bank);
+        SampleData tone = tone_sample();
+        host.offer_sample(0, &tone);
+        std::vector<int32_t> out(256);
+        for (int b = 0; b < 4; ++b) host.render(out.data(), 128, 1);
+        host.send({Command::Type::Play}); // its first tick on the next block's first frame
+        auto& left = heard[whole ? 0 : 1];
+        for (int b = 0; b < 8; ++b) {
+            host.render(out.data(), 128, 1);
+            for (unsigned f = 0; f < 128; ++f) left.push_back(out[2 * f] / 2147483648.0f);
+        }
+        CHECK(left[0] == 0 && left[1] != 0 && peak_of(left, 0, 128) > 0.01f); // the tone's first frame is its zero
+    }
+    CHECK(heard[0] == heard[1]);
+}
 // Slide, Tie and Accent as played: a tied note goes on into the next of its key, a slid one overlaps the next
 // (a mono synth's legato) and glides there without a new attack, and an accented note comes out louder.
 void sequenced_legato() {
@@ -13113,6 +13141,7 @@ int main() {
     pad_mute_lane();
     layouts();
     host_sequencer();
+    stock_knob_on_time();
     solo_empty_track();
     audition_level_host();
     drum_racks();
