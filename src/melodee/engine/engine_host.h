@@ -509,6 +509,8 @@ private:
         SamplerEngine sampler;
         stock::Filter stock_knob;            // use_stock_pads(): the stock app's Knob FX filter (HP, LP or BP Filter) on the kit
         Effect stock_knob_effect;            // use_stock_pads(): Melodee's stand-in for its other Knob FX effects
+        std::unique_ptr<stock::KnobAir> stock_knob_air; // use_stock_pads(): its AIR effects made from the stock app's code
+        uint32_t stock_knob_tail = 0;        // frames the AIR effect still runs after its pads went quiet
         bool stock_knob_fed = false;         // a pad went into the insert this block
         struct StockKnobBuffer { float l[block] {}, r[block] {}; };
         std::unique_ptr<StockKnobBuffer> stock_knob_io; // use_stock_pads(): the pads through it, this block

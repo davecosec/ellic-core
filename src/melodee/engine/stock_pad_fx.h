@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/engine/stock_air.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -48,20 +49,6 @@ public:
 
 private:
     struct Ramp { float cur = 0, target = 0, step = 0; };
-    // Flanger: the stock app's Air::H3M::VintageFlanger. Its parameters 0..1: Rate, Depth, Feedback, Headroom, Mix.
-    struct VintageFlanger {
-        float rate = 44100, inv = 0, k = 0, smooth = 0, coef = 0;
-        float value[5] {0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
-        float inc = 0, phase = 0, base = 0, width = 0, delay = 0, feedback = 0, floor = 0;
-        float gain = 1, gain_cur = 1, mix = 0.5f, mix_cur = 0.5f, y1 = 0, y2 = 0, dc = 0;
-        int length = 0, at = 1;
-        std::vector<float> line; // both sides, a frame's pair at a time, written downwards
-        void prepare(float rate);
-        void set(unsigned n, float v);
-        // `start`: the first frames of one of the stock app's 64-frame calls (the glides' steps are set there).
-        void process(float* l, float* r, unsigned n, bool start);
-        float mix_step = 0, gain_step = 0;
-    };
     // An LFO as the stock app's (its shape 3, a sine from two parabolas, 0..1): a phase -1..1 moved by `inc` a step.
     struct Lfo {
         float phase = 0, inc = 0;
@@ -180,7 +167,7 @@ private:
     void phaser(Fx& f, float* l, float* r, unsigned n, bool start);
     std::array<Fx, count> fxs {};
     PhaserState ph;
-    VintageFlanger flanger;
+    VintageFlanger flanger; // Flanger: the stock app's Air::H3M::VintageFlanger (stock_air.h)
     VintageChorus chorus;
     DattorroReverb reverb;
     HalfSpeedPart half;

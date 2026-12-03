@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+// The stock MPC Sample 1.4.0.8 app's AIR parts (stock_air.h). Every step is the stock app's own, in single precision
+// with its fused multiply-adds: the constants here are read from its machine code (sample-purist
+// reference/session-1/FINDINGS.md "Pad FX: the AIR parts" and "Knob FX: the AIR effects").
+#include "melodee/engine/stock_air.h"
+#include <algorithm>
+#include <cmath>
+
+namespace melodee::stock {
+namespace {
+float fma(float a, float b, float c) { return std::fma(a, b, c); }
+// A choice parameter as the stock app's type reads it: the first of `n + 1` at 0, the last at 1.
+int choice(float v, int n) { return std::min(int(double(float(n) * v) + 0.5), n); }
+// expf and logf correctly rounded, as the stock app's C library gives them.
+float expf_(float x) { return float(std::exp(double(x))); }
+float logf_(float x) { return float(std::log(double(x))); }
+} // namespace
+
+// Flanger (Air::H3M::VintageFlanger, prepare 0x415bdd0, setParameter 0x415bbf0, process 0x415b6f0 in the stock app):
+// one line for both sides read 0.1 + 0.7 (1 - Depth)^2 ms back plus a triangle LFO's sweep of 13.5 - 13.4 (1 -
+// Depth)^2 ms at 0.016 x 625^Rate Hz, the delay itself gliding at 25 Hz; fed back through a two-pole low pass at
+// 16 kHz of both sides' sum, its first state held at -exp(2.5 Headroom - 4.15) or above, and its DC taken out.
+// Feedback 0..0.91 feeds back 1.1 v, above that 1 + 1.5 (v - 0.91); above 0.6 the input drops by 1 - 3.125 (v -
+// 0.6)^2. Mix and that input gain glide by 32 / rate of the way a frame, set once a call.
+void VintageFlanger::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    k = inv * 32.0f; // the stock app's 64-frame calls: 32 x 64 / rate under 1
+    for (unsigned n = 0; n < 5; ++n) set(n, value[n]);
+    y1 = y2 = dc = 0;
+    coef = inv * 16000.0f;
+    length = 2 * int(rate * 0.015f);
+    line.assign(std::size_t(length) + 2, 0.0f);
+    at = 1;
+    phase = 0;
+    delay = base;
+    gain_cur = gain;
+    mix_cur = mix;
+    smooth = inv * 25.0f;
+}
+
+void VintageFlanger::set(unsigned n, float v) {
+    if (n >= 5) return;
+    value[n] = v;
+    switch (n) {
+    case 0: inc = inv * (float(std::exp(double(v * 6.4377518f))) * 0.016f); break;
+    case 1: {
+        float d = (1.0f - v) * (1.0f - v);
+        base = fma(d, 0.0007f, 0.0001f) * rate;
+        width = rate * fma(-d, 0.0134f, 0.0135f);
+        break;
+    }
+    case 2:
+        feedback = v > 0.91f ? fma(v - 0.91f, 1.5f, 1.0f) : v * 1.1f;
+        gain = v >= 0.6f ? fma((v - 0.6f) * 3.125f, 0.6f - v, 1.0f) : 1.0f;
+        break;
+    case 3: floor = -float(std::exp(double(fma(v, 2.5f, -4.15f)))); break;
+    default: mix = v; break;
+    }
+}
+
+void VintageFlanger::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        mix_step = (mix - mix_cur) * k;
+        if (std::fabs(mix_step) < 1e-6f) { mix_step = 0; mix_cur = mix; }
+        gain_step = (gain - gain_cur) * k;
+        if (std::fabs(gain_step) < 1e-6f) { gain_step = 0; gain_cur = gain; }
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        dc = fma(smooth, fma(feedback, y1, -dc), dc);
+        float fb = fma(feedback, y1, -dc);
+        float x0 = l[i], x1 = r[i];
+        line[std::size_t(at)] = fma(x1, gain_cur, fb);
+        line[std::size_t(at - 1)] = fma(gain_cur, x0, fb);
+        gain_cur += gain_step;
+        float p = phase + inc;
+        if (p > 1.0f) p -= 1.0f;
+        phase = p;
+        float tri = p > 0.5f ? 1.0f - p : p;
+        delay = fma(smooth, fma(width, tri, base - delay), delay);
+        float frac = delay - std::trunc(delay);
+        int back = at - 1 + 2 * int(delay);
+        if (back - length >= 0) back -= length;
+        const float* d = &line[std::size_t(back)];
+        at -= 2;
+        float dl = fma(frac, d[2] - d[0], d[0]), dr = fma(frac, d[3] - d[1], d[1]);
+        if (at < 0) { line[std::size_t(length) + 1] = line[1]; line[std::size_t(length)] = line[0]; at = length - 1; }
+        float held = std::fmax(y1, floor);
+        float s = (((1e-8f - y2) + dl) + dr) - held - held;
+        y1 = fma(coef, s, held);
+        y2 = fma(coef, y1, y2);
+        l[i] = fma(mix_cur, dl - x0, x0);
+        r[i] = fma(mix_cur, dr - x1, x1);
+        mix_cur += mix_step;
+    }
+}
+
+// Phaser (Air::H3M::VintagePhaser, ctor 0x415c950, setParameter 0x415ca50, prepare 0x415ce10, process 0x415c150 in the
+// stock app). Rate 0.1 x 100^v Hz moves a triangle phase p (-1..1) once every 64 frames; the right side's phase is
+// p plus Offset (1 + 2 v, gliding) or, with Offset Type on, a second LFO at 25 x 16^v % of the rate. Each side's
+// coefficients are e - 1 (and g e - 1 for the second of a pair) of e = exp(lo + span x shape(phase)), stepped linearly
+// over the 64 frames; Depth sets lo and span by Model (ln(2 pi / rate) + 4.605 (c + ...)). Feedback v feeds back
+// -0.9 v (2 - v) (Vibe, Ninety: x 0.6 - 0.1); Tron's 0.4 v (1 + v) through a DC trap at 750 / rate. Out = dry x in +
+// wet x the last stage, wet (2 - Mix) Mix and dry 1 - Mix^2 gliding at 32 / rate of the way a frame (set a call).
+namespace {
+constexpr float phaser_den = 1e-8f;   // added to the input: the stock app's 0x7a1b348
+constexpr float phaser_eps = 1e-6f;   // a glide shorter than this snaps
+constexpr float ln100 = 4.605f;       // 0x40935c29 as the stock app writes it
+} // namespace
+
+void VintagePhaser::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    for (unsigned n = 0; n < 7; ++n) set(n, value[n]);
+    count = 1;
+    phase = 0;
+    phase_r = 0;
+    a[1] = b[0] = b[1] = 0; // the left's first coefficient is kept, as the stock app keeps it
+    a_step[0] = a_step[1] = b_step[0] = b_step[1] = 0;
+    for (auto& side : s) for (float& v : side) v = 0;
+    dc_coef = inv * 750.0f;
+    fb = fb_to;
+    fb2 = fb2_to;
+    offset = offset_to;
+    wet = (2.0f - value[6]) * value[6];
+    dry = fma(-value[6], value[6], 1.0f);
+}
+
+void VintagePhaser::set(unsigned n, float v) {
+    if (n >= 7) return;
+    value[n] = v;
+    switch (n) {
+    case 0: {
+        float hz = expf_(v * 4.6051702f) * 0.1f;
+        step = (64.0f * hz) * (inv + inv);
+        set(3, value[3]);
+        break;
+    }
+    case 1: {
+        float s0, s8 = 0, s9 = 0;
+        switch (model) {
+        case 0:
+            s0 = fma(1.0f - v, v * 0.4f, v) * 0.287f;
+            s9 = fma(v, 0.44f, s0);
+            s8 = (s0 + 0.69f) * ln100;
+            break;
+        case 1:
+            s8 = fma(v, 0.58f, 0.34f);
+            s9 = fma(-(1.0f - v), 0.34f, s8);
+            s8 = s8 * ln100;
+            break;
+        case 2:
+            s9 = v * 0.82f;
+            s8 = fma(v, 0.42f, 0.5f) * ln100;
+            break;
+        case 3:
+            s0 = (2.0f - v) * (v * 0.14f);
+            s9 = fma(v, 0.56f, s0);
+            s8 = (s0 + 0.77f) * ln100;
+            break;
+        default: break;
+        }
+        shape = s9;
+        span = s9 * ln100;
+        lo = (logf_(inv * 6.2831855f) + s8) + ln100;
+        break;
+    }
+    case 2:
+        fb_to = (2.0f - v) * (v * -0.9f);
+        fb2_to = (v + 1.0f) * (v * 0.4f);
+        break;
+    case 3:
+        offset_to = fma(v, 2.0f, 1.0f);
+        offset_step = (step * 0.01f) * (expf_(v * 2.7725887f) * 25.0f);
+        break;
+    case 4: {
+        bool on = choice(v, 1) != 0;
+        if (on != hz_offset) { hz_offset = on; set(3, value[3]); }
+        break;
+    }
+    case 5:
+        model = choice(v, 3);
+        set(1, value[1]);
+        break;
+    default: break;
+    }
+}
+
+// One side's frame. Vibe, Stone, Ninety (`tron` false): four stages, coefficients a, b, a, b, the fourth fed back;
+// Tron: six stages of a, the sixth less its DC fed back.
+namespace {
+float phaser_side(float in, float* st, float a, float b, float fb, float fb2, float wet, float dry, float dc_coef, bool tron) {
+    if (!tron) {
+        float x = in + phaser_den;
+        float y1 = fma(a, x, st[1]);
+        float y2 = fma(b, y1, st[2]);
+        st[1] = fma(-a, y1, x);
+        float u = fma(fb, st[0], y2);
+        st[2] = fma(-b, y2, y1);
+        float y3 = fma(a, u, st[3]);
+        float y4 = fma(b, y3, st[4]);
+        st[3] = fma(-a, y3, u);
+        st[4] = fma(-b, y4, y3);
+        st[0] = y4;
+        return fma(dry, x, y4 * wet);
+    }
+    float u = in + fma(fb2, st[0], phaser_den);
+    float y[6];
+    float x = u;
+    for (unsigned k = 0; k < 6; ++k) {
+        y[k] = fma(a, x, st[1 + k]);
+        st[1 + k] = fma(-a, y[k], x);
+        x = y[k];
+    }
+    float f = y[5] - st[7];
+    st[7] = fma(f, dc_coef, st[7]);
+    st[0] = f;
+    return fma(dry, in, y[5] * wet);
+}
+// The LFO's shape at phase p: Vibe and Tron 0.3 x (1 - x) - x (Tron: Depth's share for 0.3) of x = |p|; Stone and
+// Ninety (p^2 - 2) p^2.
+float phaser_exp(int model, float p, float lo, float span, float c) {
+    if (model == 0 || model == 3) {
+        float x = std::fabs(p);
+        return fma(fma(1.0f - x, x * c, -x), span, lo);
+    }
+    float q = p * p;
+    return fma(q - 2.0f, q * span, lo);
+}
+} // namespace
+
+void VintagePhaser::process(float* l, float* r, unsigned n, bool start, bool end) {
+    const bool tron = model == 3;
+    if (start) {
+        auto glide = [&](float& cur, float target, float& st) {
+            st = (target - cur) * k;
+            if (std::fabs(st) < phaser_eps) { st = 0; cur = target; }
+        };
+        glide(wet, (2.0f - value[6]) * value[6], wet_step);
+        glide(dry, fma(-value[6], value[6], 1.0f), dry_step);
+        if (tron) glide(fb2, fb2_to, fb_step);
+        else glide(fb, model == 1 ? fb_to : fma(fb_to, 0.6f, -0.1f), fb_step);
+    }
+    // the coefficients' second of a pair: g e - 1 (Vibe 0.03, Stone 1, Ninety 0.39)
+    const float g = model == 0 ? 0.03f : model == 1 ? 1.0f : 0.39f;
+    for (unsigned i = 0; i < n; ++i) {
+        if (--count == 0) { // the LFO's step, every 64 frames
+            count = 64;
+            float p = phase + step;
+            if (p > 1.0f) p -= 2.0f;
+            phase = p;
+            float pr;
+            if (hz_offset) pr = phase_r + offset_step;
+            else { offset = fma(step, offset_to - offset, offset); pr = offset + p; }
+            if (pr > 1.0f) { float was; do { was = pr; pr -= 2.0f; } while (was > 3.0f); }
+            phase_r = pr;
+            const float c = tron ? shape : 0.3f;
+            float e0 = expf_(phaser_exp(model, p, lo, span, c));
+            float e1 = expf_(phaser_exp(model, pr, lo, span, c));
+            a_step[0] = ((-1.0f - a[0]) + e0) * 0.015625f;
+            a_step[1] = ((-1.0f - a[1]) + e1) * 0.015625f;
+            if (!tron) {
+                b_step[0] = 0.015625f * fma(g, e0, -1.0f - b[0]);
+                b_step[1] = 0.015625f * fma(g, e1, -1.0f - b[1]);
+            }
+        }
+        a[0] += a_step[0]; a[1] += a_step[1];
+        if (!tron) { b[0] += b_step[0]; b[1] += b_step[1]; }
+        l[i] = phaser_side(l[i], s[0], a[0], b[0], fb, fb2, wet, dry, dc_coef, tron);
+        r[i] = phaser_side(r[i], s[1], a[1], b[1], fb, fb2, wet, dry, dc_coef, tron);
+        wet += wet_step; dry += dry_step;
+        if (tron) fb2 += fb_step; else fb += fb_step;
+    }
+    if (end) {
+        if (tron) fb = fb_to;
+        else { s[0][7] = 0; s[1][7] = 0; fb2 = fb2_to; }
+    }
+}
+
+// The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
+// plays it, on the stock app's 64-frame grid.
+namespace {
+enum : unsigned { KnobPhaser = 21, KnobFlanger = 22 };
+} // namespace
+
+bool KnobAir::decoded(unsigned fx) { return fx == KnobPhaser || fx == KnobFlanger; }
+
+KnobAir::KnobAir() { prepare(96000); prepare(44100); }
+
+void KnobAir::prepare(float r) {
+    rate = r;
+    flanger.prepare(r);
+    phaser.prepare(r);
+    phase64 = 0;
+}
+
+void KnobAir::start(unsigned f, const float* values, unsigned count) {
+    fx = decoded(f) ? f : ~0u;
+    if (fx == KnobFlanger) {
+        for (unsigned n = 0; n < 5 && n < count; ++n) flanger.value[n] = values[n];
+        flanger.prepare(rate);
+    } else if (fx == KnobPhaser) {
+        for (unsigned n = 0; n < 7 && n < count; ++n) phaser.value[n] = values[n];
+        phaser.prepare(rate);
+    }
+    phase64 = 0;
+}
+
+void KnobAir::set(unsigned n, float v) {
+    if (fx == KnobFlanger) flanger.set(n, v);
+    else if (fx == KnobPhaser) phaser.set(n, v);
+}
+
+void KnobAir::process(float* l, float* r, unsigned n) {
+    if (fx == ~0u) return;
+    unsigned at = 0;
+    while (at < n) {
+        const unsigned m = std::min(n - at, block - phase64);
+        const bool start = phase64 == 0, end = phase64 + m == block;
+        if (fx == KnobFlanger) flanger.process(l + at, r + at, m, start);
+        else phaser.process(l + at, r + at, m, start, end);
+        phase64 = end ? 0 : phase64 + m;
+        at += m;
+    }
+}
+
+} // namespace melodee::stock

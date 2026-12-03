@@ -12513,6 +12513,41 @@ void stock_pad_fx_effects() {
     }
 }
 
+// The Knob FX insert's AIR effects (engine/stock_air.h): Phaser at its defaults (Ninety) and at Tron, Feedback 0.7,
+// an impulse each side, the frames as the stock app's Air::H3M::VintagePhaser gives them (its code run on the Mac);
+// the insert in pieces of any size plays as in the stock app's 64-frame calls.
+void stock_knob_air() {
+    using stock::KnobAir;
+    CHECK(KnobAir::decoded(21) && KnobAir::decoded(22) && !KnobAir::decoded(9) && !KnobAir::decoded(0));
+    auto impulse = [](std::vector<float>& l, std::vector<float>& r) {
+        l.assign(4096, 0.0f); r.assign(4096, 0.0f); l[0] = 1; r[1000] = 0.5f;
+    };
+    std::vector<float> l, r;
+    {
+        stock::VintagePhaser p; p.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) p.process(&l[i], &r[i], 64, true, true);
+        CHECK(l[0] == 0.75f && l[1] == -1.7813314116210677e-05f && l[2] == 0.002603719010949135f && l[10] == 4.4965597112422984e-07f &&
+              r[0] == 7.499999732374363e-09f && r[1000] == 0.48321110010147095f && r[1001] == -0.27962982654571533f &&
+              r[1010] == -0.05295027047395706f && l[1000] == 1.4629931044396471e-08f);
+        stock::VintagePhaser t; t.prepare(44100); t.set(5, 1); t.set(2, 0.7f);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) t.process(&l[i], &r[i], 64, true, true);
+        CHECK(l[0] == 0.75f && l[5] == -0.04952246695756912f && l[300] == -7.919380550447386e-06f && r[1003] == -0.07801540195941925f);
+    }
+    for (unsigned fx : {21u, 22u}) {
+        const float phaser[7] {0.25f, 0.5f, 0.63f, 0.5f, 0.0f, 0.13f, 0.76f}, flanger[5] {0.25f, 0.5f, 0.13f, 0.5f, 0.76f};
+        const float* values = fx == 21 ? phaser : flanger;
+        std::vector<float> l2, r2;
+        KnobAir a, b;
+        a.start(fx, values, fx == 21 ? 7 : 5); b.start(fx, values, fx == 21 ? 7 : 5);
+        impulse(l, r); impulse(l2, r2);
+        for (size_t i = 0; i < l.size(); i += 64) a.process(&l[i], &r[i], 64);
+        for (size_t i = 0; i < l2.size();) { unsigned n = unsigned(std::min<size_t>(37, l2.size() - i)); b.process(&l2[i], &r2[i], n); i += n; }
+        CHECK(l == l2 && r == r2 && l[0] != 1.0f);
+    }
+}
+
 // The pad filter's Vocal 1-3 (stock_pad.h): Vocal 3 at cutoff 0.5, Reso 0.3, an impulse's first frame as the stock
 // app's function gives it (its four bands' g and d read from the stock code run on the Mac).
 void stock_pad_vocal() {
@@ -12829,6 +12864,7 @@ int main() {
     stock_compressor_color();
     stock_pad_fx_values();
     stock_pad_fx_effects();
+    stock_knob_air();
     stock_pad_vocal();
     stock_knob_fx_list();
     mpc_project_save_sample_names();

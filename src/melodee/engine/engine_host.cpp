@@ -171,6 +171,7 @@ void EngineHost::use_stock_pads() {
     for (auto& slot : slots) {
         slot.sampler.set_stock(true);
         slot.stock_knob_io = std::make_unique<Slot::StockKnobBuffer>();
+        slot.stock_knob_air = std::make_unique<stock::KnobAir>();
     }
     stock_knob_setup();
 }
@@ -205,19 +206,27 @@ void EngineHost::stock_comp_apply() {
 }
 
 // The kits' Knob FX insert as the project has it, at the device's rate now: a filter (HP, LP or BP Filter) its states
-// cleared, or Melodee's stand-in for the effect. None, or bypassed: its pads pass through as they are.
+// cleared, one of its AIR effects made from the stock app's code (started again only for another effect or rate), or
+// Melodee's stand-in for the effect. None, or bypassed: its pads pass through as they are.
 void EngineHost::stock_knob_setup() {
+    const bool new_rate = stock_knob_rate != dsp::sample_rate();
     stock_knob_rate = dsp::sample_rate();
     const auto& k = stock_knob;
     const int type = k.on && !k.bypass ? stock_knob_filter_type(k.fx) : 0;
     const auto kind = type ? stock::kind_of_type(type) : stock::FilterKind::Off;
-    const EffectKind effect = k.on && !k.bypass && !type ? stock_knob_fx(k.fx).melodee : EffectKind::None;
+    const bool air = stock::KnobAir::decoded(k.fx);
+    const EffectKind effect = k.on && !k.bypass && !type && !air ? stock_knob_fx(k.fx).melodee : EffectKind::None;
     const int f = stock_knob_param(k.fx, 0), r = stock_knob_param(k.fx, 1); // a filter's Frequency and Resonance
     const float cutoff = stock_knob_cutoff(k.fx, f >= 0 ? k.values[size_t(f)] : 1.0f), res = stock_knob_res(k.fx, r >= 0 ? k.values[size_t(r)] : 0.0f);
     for (auto& slot : slots) {
         if (!slot.stock_knob_io) continue;
         slot.stock_knob.start(kind, cutoff, res, stock_knob_rate, true);
         if (slot.stock_knob_effect.kind() != effect) slot.stock_knob_effect.set_kind(effect, pool);
+        if (slot.stock_knob_air && (new_rate || slot.stock_knob_air->effect() != (air ? k.fx : ~0u))) {
+            if (new_rate) slot.stock_knob_air->prepare(stock_knob_rate);
+            slot.stock_knob_air->start(k.fx, k.values.data(), stock_knob_fx(k.fx).count);
+            slot.stock_knob_tail = 0;
+        }
     }
     stock_knob_apply();
 }
@@ -231,6 +240,8 @@ void EngineHost::stock_knob_apply() {
         if (!slot.stock_knob_io) continue;
         slot.stock_knob.aim(cutoff, res);
         if (slot.stock_knob_effect.kind() != EffectKind::None) slot.stock_knob_effect.set_params(params);
+        if (slot.stock_knob_air && slot.stock_knob_air->effect() == k.fx)
+            for (unsigned n = 0; n < stock_knob_fx(k.fx).count && n < k.values.size(); ++n) slot.stock_knob_air->set(n, k.values[n]);
     }
 }
 
@@ -3926,6 +3937,14 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
             if (slot.stock_knob_effect.kind() != EffectKind::None) { // Melodee's stand-in; resting while it hears silence
                 if (slot.stock_knob_fed) slot.stock_knob_effect.process(io.l, io.r, frames);
                 else slot.stock_knob_effect.process_silent(io.l, io.r, frames);
+            }
+            if (stock_knob.on && !stock_knob.bypass && slot.stock_knob_air && slot.stock_knob_air->effect() == stock_knob.fx) {
+                // the stock app's AIR effect: on while its pads play and for ten seconds after
+                if (slot.stock_knob_fed) slot.stock_knob_tail = uint32_t(10.0f * stock_knob_rate);
+                if (slot.stock_knob_tail) {
+                    slot.stock_knob_air->process(io.l, io.r, frames);
+                    slot.stock_knob_tail = slot.stock_knob_tail > frames ? slot.stock_knob_tail - frames : 0;
+                }
             }
             slot.stock_knob_fed = false;
             for (unsigned f = 0; f < frames; ++f) {

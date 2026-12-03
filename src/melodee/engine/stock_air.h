@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+// The stock MPC Sample 1.4.0.8 app's AIR effect parts (Air::H3M::...) that Purist plays as the stock app does, for
+// sample-purist's Purist (its docs/PLAN.md, phase 7c; reference/session-1/FINDINGS.md "Knob FX: the AIR effects").
+// Each is the stock part's own steps in single precision with its fused multiply-adds, read from the stock app's
+// machine code and checked frame for frame against that code run on the Mac. Pad FX (stock_pad_fx.h) and the Knob FX
+// insert (KnobAir below) both use them. Melodee does not.
+//
+// A part's parameters are 0..1 as the stock app's AIR plug-in keeps them (the insert's state, in its order). The stock
+// app calls a part 64 frames at a time and its glides take a step a call, so `start` marks the first frames of a call.
+namespace melodee::stock {
+
+// AIR Flanger (Air::H3M::VintageFlanger). Parameters: Rate, Depth, Feedback, Headroom, Mix.
+struct VintageFlanger {
+    float rate = 44100, inv = 0, k = 0, smooth = 0, coef = 0;
+    float value[5] {0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+    float inc = 0, phase = 0, base = 0, width = 0, delay = 0, feedback = 0, floor = 0;
+    float gain = 1, gain_cur = 1, mix = 0.5f, mix_cur = 0.5f, y1 = 0, y2 = 0, dc = 0;
+    float mix_step = 0, gain_step = 0;
+    int length = 0, at = 1;
+    std::vector<float> line; // both sides, a frame's pair at a time, written downwards
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
+// AIR Phaser (Air::H3M::VintagePhaser). Parameters: Rate, Depth, Feedback, Offset, Offset Type, Model, Mix. Models
+// Vibe, Stone and Ninety: four first-order all-pass stages a side in pairs of two coefficients, fed back from the
+// fourth; Tron: six stages of one coefficient, fed back from the sixth less its DC. A triangle LFO moves the
+// coefficients once every 64 frames (linear between).
+struct VintagePhaser {
+    float rate = 44100, inv = 0, k = 0;
+    float value[7] {0.5f, 0.5f, 0.0f, 0.5f, 0.0f, 0.67f, 0.5f};
+    int model = 2, count = 1;
+    bool hz_offset = false;
+    float step = 0, offset_step = 0, offset_to = 1, offset = 1;
+    float lo = 0, span = 0, shape = 0;             // the LFO's exponent: lo + span x shape(phase)
+    float fb_to = 0, fb2_to = 0, fb = 0, fb2 = 0;   // the feedback (Tron's: fb2)
+    float wet = 0, dry = 1, phase = 0, phase_r = 0, dc_coef = 0;
+    float a[2] {}, a_step[2] {}, b[2] {}, b_step[2] {};
+    float wet_step = 0, dry_step = 0, fb_step = 0;
+    float s[2][8] {}; // a side's fed-back value, its stage states (Tron: six), Tron's DC
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    // `start`, `end`: the first and the last frames of one of the stock app's 64-frame calls.
+    void process(float* l, float* r, unsigned n, bool start, bool end);
+};
+
+// The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
+// own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
+// the sound through; their caller plays Melodee's stand-in.
+class KnobAir {
+public:
+    static constexpr unsigned block = 64;
+    static bool decoded(unsigned fx);
+    KnobAir(); // sized for 96 kHz: no allocation after
+    void prepare(float rate);
+    // The effect and its values (count of them): the part set to them and its state cleared.
+    void start(unsigned fx, const float* values, unsigned count);
+    void set(unsigned n, float v);
+    unsigned effect() const { return fx; }
+    void process(float* l, float* r, unsigned n);
+
+private:
+    unsigned fx = ~0u, phase64 = 0;
+    float rate = 44100;
+    VintageFlanger flanger;
+    VintagePhaser phaser;
+};
+
+} // namespace melodee::stock
