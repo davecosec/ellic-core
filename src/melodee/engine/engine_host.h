@@ -1037,6 +1037,11 @@ private:
         return stock_pad && punch_is_mpc(kind) && stock::PadFxBank::decoded(unsigned(kind) - punch_mpc_first);
     }
     void stock_pad_apply(const Project::StockPadFx& values);
+    // A punch's depth from PunchOn / PunchDepth's value: 0..100 percent; under use_stock_pad_fx() 0..127, the pad's
+    // velocity or pressure as the stock app reads it (its amount, value / 127).
+    float punch_depth_of(int value) const {
+        return stock_pad ? std::clamp(value, 0, 127) / 127.0f : std::clamp(value, 0, 100) / 100.0f;
+    }
     Project::StockComp stock_comp_values {};            // the project's, under use_stock_comp()
     float stock_comp_rate = 0;                          // the rate it was prepared for
     uint16_t stock_comp_low = 0;                        // a value's low 16 bits, until its high ones come

@@ -782,7 +782,7 @@ void EngineHost::apply(const Command& c) {
     case Type::SongPunchCount: song.punch_count = uint16_t(std::clamp<int>(c.value, 0, song_punches)); break;
     case Type::SongRecord: song_recording = c.value != 0; break;
     case Type::PunchOn: {
-        PendingPunch p {true, c.track, PunchKind((c.index & 0xff) % punch_count), std::clamp<int>(c.value, 0, 100) / 100.0f,
+        PendingPunch p {true, c.track, PunchKind((c.index & 0xff) % punch_count), punch_depth_of(c.value),
                         unsigned(c.pattern & 3), unsigned((c.pattern >> 4) & 3) % 3};
         unsigned s = c.position ? (c.position - 1) % live_slots : 0;
         live_punch = true;
@@ -803,8 +803,8 @@ void EngineHost::apply(const Command& c) {
     case Type::PunchDepth:
         for (unsigned s = 0; s < live_slots; ++s) {
             if (c.position && (c.position - 1) % live_slots != s) continue; // 0: every slot (K1 depth)
-            live[s].punch.set_depth(std::clamp<int>(c.value, 0, 100) / 100.0f);
-            live[s].pending.depth = std::clamp<int>(c.value, 0, 100) / 100.0f;
+            live[s].punch.set_depth(punch_depth_of(c.value));
+            live[s].pending.depth = punch_depth_of(c.value);
         }
         break;
     case Type::PunchParam: {
