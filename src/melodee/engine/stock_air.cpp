@@ -633,13 +633,172 @@ void SoftClipper::process(float* l, float* r, unsigned n, bool start) {
     }
 }
 
+// BP Filter (Air::H3M::SaturationFilter, ctor 0x4126040, setParameter 0x41263a0, prepare 0x41265d0, process 0x41256a0
+// in the stock app; its filter 0x4237460 with set rate 0x42371f0, cutoff 0x4236030, resonance 0x4236150, per call
+// 0x4236700 and 0x42361c0, a frame 0x4236420), as Knob FX sets it. Cutoff 55 x (20000 / 55)^v Hz: g = 1.95 f / rate
+// (4e-6 under 2.05e-6, 0.99 above 0.5077), followed at 0.05 a frame; Resonance r = 0.8 v: q = (2 - r) r. Each frame
+// h = g (3.1416 - 1.16 g^2) / 2, the input x 0.0625 (1 + q) less 0.85 x 1.1 q x the fed-back fourth stage (DC
+// trapped at 20 Hz) x ((1 - g)^4 4.5 + (1 - (1 - g)^4)(1.8 - 1.2 g)), soft-clipped ((|u + 0.5| + 0.2 - |u - 0.7|) / 2,
+// y (1 + (0.3 - y) y)), through four stages s += h (in - s) as the stock part writes them; out 4.15 x (4 x (2 s2 - 4
+// s3 + 2 s4) + a 600 Hz high pass of a bias term gliding from 0 to -0.2 by 1e-4 a frame through c (12 - c^2) 0.015,
+// c = |b + 1| - |b - 1|). Each side on its own. Distortion Gain, Output Gain and the other types are not made.
+namespace {
+// the stock filter's one-pole pair for hz: (k + 1) / 2 or (1 - k) / 2 and k = (cos - sin) / (cos + sin) of pi f / 2
+void sat_pair(float x, bool high, float& a, float& b) {
+    const double d = double(x);
+    if (d < 0.0002) { a = high ? 0x1.4958p-12f : 0x1.ffd6d4p-1f; b = 0x1.ffadaap-1f; }
+    else if (d > 0.999) { a = high ? 0x1.ff327p-1f : 0x1.9b1ep-10f; b = -0x1.fe64e2p-1f; }
+    else {
+        const float v = x * 0x1.921fb6p+0f;
+        const float sn = float(std::sin(double(v))), cs = float(std::cos(double(v)));
+        b = (cs - sn) / (cs + sn);
+        a = high ? (1.0f - b) * 0.5f : (b + 1.0f) * 0.5f;
+    }
+}
+} // namespace
+
+void SaturationFilter::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    for (unsigned n = 0; n < 7; ++n) set(n, value[n]);
+    {   // 20 Hz: the fed-back stage's DC trap (0x42370b0)
+        const float x = inv * 20.0f;
+        if (double(x) < 0.0002) { a4 = 0x1.ffd6d4p-1f; a8 = 0x1.ffadaap-1f; }
+        else {
+            const float v = x * 0x1.921fb6p+0f;
+            const float sn = float(std::sin(double(v))), cs = float(std::cos(double(v)));
+            a8 = (cs - sn) / (cs + sn);
+            a4 = (a8 + 1.0f) * 0.5f;
+        }
+    }
+    for (auto& c : ch) c = Channel {};
+    state = 4;
+    fade = 1.0f;
+    fade_step = 0;
+    started = false;
+}
+
+void SaturationFilter::set(unsigned n, float v) {
+    if (n >= 7) return;
+    value[n] = v;
+    if (n == 4) {
+        const float f = inv * (expf_(v * 0x1.795a98p+2f) * 55.0f);
+        const float x = float(std::cbrt(double((f * f) * f)));
+        g_to = x < 0x1.135184p-19f ? 0x1.0c6f7ap-18f : x <= 0x1.03f03ep-1f ? x * 0x1.f33334p+0f : 0x1.fae148p-1f;
+    } else if (n == 5) {
+        const float r = std::fmax(std::fmin(v, 1.0f), 0.0f) * 0x1.99999ap-1f;
+        q = (2.0f - r) * r;
+        q11 = q * 0x1.19999ap+0f;
+    } else if (n == 6) {
+        gain = v;
+    }
+}
+
+float SaturationFilter::tick(Channel& c, float x) const {
+    float b = c.bias, b2 = c.bias2;
+    if (c.gliding) {
+        b = fma(-0x1.99999ap-3f - b, 0x1.a36e2ep-14f, b);
+        b2 = fma(0.0f - b2, 0x1.a36e2ep-14f, b2);
+        c.bias = b; c.bias2 = b2;
+        if (std::fabs(b - -0x1.99999ap-3f) < 0x1.4f8b58p-17f && std::fabs(b2 - 0.0f) < 0x1.4f8b58p-17f) {
+            b = -0x1.99999ap-3f; b2 = 0.0f; c.bias = b; c.bias2 = b2; c.gliding = false;
+        }
+    }
+    const float g = fma(g_to, 0x1.99999ap-5f, c.cut * 0x1.e66666p-1f);
+    const float one = 1.0f - g;
+    const float k27 = fma(g, -0x1.333334p+0f, 0x1.ccccccp+0f);
+    const float g2 = g * g;
+    float p = one * one;
+    const float a26 = one * 4.5f;
+    const float c19 = fma(-g2, 0x1.28f5c2p+0f, 0x1.921ff2p+1f);
+    p = p * p;
+    c.cut = g;
+    const float k9 = q11 * c.fb;
+    const float h2 = g * c19;
+    float s1 = (1.0f - p) * k27;
+    s1 = fma(a26, p, s1);
+    const float h = h2 * 0.5f;
+    const float m = 1.0f - h2;
+    s1 = s1 * 0x1.b33334p-1f;
+    const float fbk = c.fb * a8;
+    s1 = s1 * k9;
+    const float u = fma(c2c, x, -s1);
+    float hp = c.hp1 * c0;
+    const float y = ((std::fabs(u + 0.5f) + 0x1.99999ap-3f) - std::fabs(u - 0x1.666666p-1f)) * 0.5f;
+    const float sat = fma(0x1.333334p-2f - y, y, 1.0f) * y;
+    const float t1 = fma(h, sat, c.s[0]);
+    const float t2 = fma(h, t1, c.s[1]);
+    float o = t1 * 0.0f;                     // the taps of type 5: 0, 0, 2, -4, 2
+    const float n0 = fma(h, sat, m * t1);
+    o = fma(0.0f, sat, o);
+    const float t3 = fma(h, t2, c.s[2]);
+    const float n1 = fma(h, t1, m * t2);
+    o = fma(2.0f, t2, o);
+    const float t4 = fma(h, t3, c.s[3]);
+    o = fma(-4.0f, t3, o);
+    const float n2 = fma(h, t2, m * t3);
+    const float n3 = fma(h, t3, m * t4);
+    const float d27 = t4 - c.fb_prev;
+    o = fma(2.0f, t4, o);
+    c.s[0] = n0; c.s[1] = n1; c.s[2] = n2; c.s[3] = n3;
+    c.fb_prev = t4;
+    const float v26 = o + c.mix_prev;
+    hp = fma(v26, bc, hp);
+    c.fb = fma(d27, a4, fbk);
+    c.hp1 = hp;
+    c.mix_prev = o;
+    const float b22 = fma(hp, c34, b2);
+    float s1b = std::fabs(hp * c48);
+    const float d8m = c.d8 * d0;
+    c.count += c5c;
+    const float v = b + b22;
+    const float k = std::fabs(v + 1.0f) - std::fabs(v - 1.0f);
+    s1b = fma(fma(-k, k, 12.0f), k * 0x1.eb851ep-7f, s1b);
+    const float dd = s1b - c.d4;
+    c.d4 = s1b;
+    const float hp2 = fma(dd, cc, d8m);
+    const float out = fma(c30, o, hp2);
+    c.d8 = hp2;
+    if (c.count >= 0.5f) { c.held = out; c.count -= 1.0f; }
+    return fma(c40, out, c.held * c44) * 0x1.09999ap+2f;
+}
+
+void SaturationFilter::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        if (state == 4) { state = 5; fade = 0; fade_step = 0x1.0aaaacp+5f / rate; }
+        for (auto& c : ch) {
+            if (!started) { // the stock filter's first call: Saturation Type 5's bias, its 600 Hz and 1400 Hz pairs
+                if (std::fabs(c.bias) > 1.0f) { c.bias = -0x1.99999ap-3f; c.bias2 = 0; }
+                sat_pair(inv * 600.0f, false, cc, d0);
+                sat_pair(inv * 1400.0f, true, bc, c0);
+                c.gliding = true;
+            }
+            for (float* st : {&c.s[0], &c.s[1], &c.s[2], &c.s[3], &c.fb_prev, &c.fb, &c.hp1, &c.d8})
+                if (std::fabs(*st) < 0x1.2725dep-60f) *st = 0;
+        }
+        started = true;
+        const float d = value[3] < 0 ? 0 : value[3] > 1 ? 1 : value[3];
+        c2c = ((q + 1.0f) * (d + 1.0f)) * 0.0625f;
+        c30 = fma(-d, 2.5f, 4.0f);
+        c34 = d * d * 100.0f;
+        c40 = 1; c44 = 0; c48 = 0; c5c = 0;
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        fade += fade_step;
+        if (fade > 1.0f && state == 5) { state = 0; fade = 1.0f; fade_step = 0; }
+        const float w = fade * gain;
+        l[i] = w * tick(ch[0], l[i]);
+        r[i] = w * tick(ch[1], r[i]);
+    }
+}
+
 // The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
 // plays it, on the stock app's 64-frame grid.
 namespace {
-enum : unsigned { KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
 
 KnobAir::KnobAir() { prepare(96000); prepare(44100); }
 
@@ -651,6 +810,7 @@ void KnobAir::prepare(float r) {
     ensemble.prepare(r);
     gate.prepare(r);
     clipper.prepare(r);
+    bp.prepare(r);
     phase64 = 0;
 }
 
@@ -674,6 +834,9 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobSoftClipper) {
         for (unsigned n = 0; n < 10 && n < count; ++n) clipper.value[n] = values[n];
         clipper.prepare(rate);
+    } else if (fx == KnobBPFilter) {
+        for (unsigned n = 0; n < 7 && n < count; ++n) bp.value[n] = values[n];
+        bp.prepare(rate);
     }
     phase64 = 0;
 }
@@ -685,6 +848,7 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobEnsemble) ensemble.set(n, v);
     else if (fx == KnobNoiseGate) gate.set(n, v);
     else if (fx == KnobSoftClipper) clipper.set(n, v);
+    else if (fx == KnobBPFilter) bp.set(n, v);
 }
 
 void KnobAir::process(float* l, float* r, unsigned n) {
@@ -698,6 +862,7 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobTubeDrive) tube.process(l + at, r + at, m, start);
         else if (fx == KnobEnsemble) ensemble.process(l + at, r + at, m, start);
         else if (fx == KnobSoftClipper) clipper.process(l + at, r + at, m, start);
+        else if (fx == KnobBPFilter) bp.process(l + at, r + at, m, start);
         else gate.process(l + at, r + at, m);
         phase64 = end ? 0 : phase64 + m;
         at += m;

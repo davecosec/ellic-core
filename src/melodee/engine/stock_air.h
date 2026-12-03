@@ -119,6 +119,30 @@ struct SoftClipper {
     void process(float* l, float* r, unsigned n, bool start);
 };
 
+// AIR Filter, Knob FX's BP Filter (Air::H3M::SaturationFilter). Parameters: FilterType, FilterAlgorithm,
+// DistortionMode, DistortionGain, CutoffFrequency, ResonanceFactor, OutputGain. Made only as Knob FX sets it (Filter
+// Mode 0, Filter Type 5 of 0..22: a 4-pole band pass, Saturation Type 5 of 0..5, no drive, Output Gain 1): a ladder of
+// four one-pole stages with a soft clip on its input and its fed-back fourth stage, the band pass 2 x2 - 4 x3 + 2 x4,
+// x 4 through a DC trap, x 4.15. The stock part fades its output in over 30 ms from its start.
+struct SaturationFilter {
+    float rate = 44100, inv = 0;
+    float value[7] {0.0f, 0.21739131f, 1.0f, 0.0f, 0.5f, 0.5f, 1.0f};
+    float g_to = 0, q11 = 0, q = 0, c2c = 0, c30 = 4, c34 = 0, c40 = 1, c44 = 0, c48 = 0, c5c = 0;
+    float a4 = 0, a8 = 0, bc = 0, c0 = 0, cc = 0, d0 = 0;
+    float fade = 0, fade_step = 0, gain = 1;
+    int state = 4;
+    bool started = false;
+    struct Channel {
+        float cut = 0.01f, s[4] {}, fb_prev = 0, fb = 0, mix_prev = 0, hp1 = 0, d4 = 0, d8 = 0;
+        float bias = 0, bias2 = 0, held = 0, count = 0;
+        bool gliding = false;
+    } ch[2];
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+    float tick(Channel& c, float x) const;
+};
+
 // The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
 // own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
 // the sound through; their caller plays Melodee's stand-in.
@@ -143,6 +167,7 @@ private:
     Ensemble ensemble;
     NoiseGate gate;
     SoftClipper clipper;
+    SaturationFilter bp;
 };
 
 } // namespace melodee::stock
