@@ -18,7 +18,7 @@ float one_pole(double w, float rate) {
 // A value as the library reads it (0xe086a0) for its kinds 2 and 3: a hundredth of the whole number.
 float hundredth(int v) { return float(v) * 0.01f; }
 // Knob FX's index of each plug-in
-enum : unsigned { KnobBusComp = 11, KnobAutoWah = 23, KnobAutoPan = 24 };
+enum : unsigned { KnobSampleDelay = 3, KnobBusComp = 11, KnobAutoWah = 23, KnobAutoPan = 24 };
 // (2 - c) - sqrt((1 - c)(3 - c)) of c = cos(w / rate), all in double (0xe2b5b0)
 float one_pole_d(double w, float rate) {
     const double c = std::cos(w / double(rate));
@@ -226,7 +226,59 @@ void AkaiBusComp::process(float* lr, const AkaiRate& lib) {
     }
 }
 
-bool KnobAkai::decoded(unsigned fx) { return fx == KnobAutoPan || fx == KnobAutoWah || fx == KnobBusComp; }
+// SampleDelayFX::prepareToPlay: a cleared line of trunc(rate / 4) + 1 frames, written from 0; each side's read place
+// its time back, crossfading over 512 frames at 44.1 kHz from the place it had before (from the write place at the
+// first prepare: the dry sound fades into the delayed one).
+void AkaiSampleDelay::prepare(float r) {
+    rate = r;
+    length = std::min(int(r * 0.25f) + 1, int(most));
+    for (auto& side : line) std::fill(side, side + most, 0.0f);
+    write = 0;
+    for (unsigned s = 0; s < 2; ++s) {
+        old[s] = read[s];
+        fade[s] = 1.0f;
+        read[s] = write - int(r * (value[s] * 0.25f));
+        if (read[s] < 0) read[s] += length;
+        moved[s] = false;
+    }
+    step = (r / 44100.0f) * 0x1p-9f;
+}
+
+void AkaiSampleDelay::set(unsigned n, float v) {
+    if (n < 2 && v != value[n]) { value[n] = v; moved[n] = true; }
+}
+
+void AkaiSampleDelay::process(float* l, float* r, unsigned n) {
+    for (unsigned s = 0; s < 2; ++s) // a new time waits for a crossfade under way to end
+        if (moved[s] && fade[s] == 0.0f) {
+            old[s] = read[s];
+            fade[s] = 1.0f;
+            read[s] = write - int(rate * (value[s] * 0.25f));
+            if (read[s] < 0) read[s] += length;
+            moved[s] = false;
+        }
+    float* io[2] {l, r};
+    for (unsigned i = 0; i < n; ++i) {
+        line[0][write] = l[i];
+        line[1][write] = r[i];
+        for (unsigned s = 0; s < 2; ++s) {
+            const float now = line[s][read[s]];
+            if (fade[s] > 0.0f) {
+                const float was = line[s][old[s]];
+                if (++old[s] == length) old[s] = 0;
+                io[s][i] = fma(was, fade[s], (1.0f - fade[s]) * now);
+                const float f = fade[s] - step;
+                fade[s] = f <= 0.0f ? 0.0f : f;
+            } else {
+                io[s][i] = now;
+            }
+            if (++read[s] == length) read[s] = 0;
+        }
+        if (++write == length) write = 0;
+    }
+}
+
+bool KnobAkai::decoded(unsigned fx) { return fx == KnobAutoPan || fx == KnobAutoWah || fx == KnobBusComp || fx == KnobSampleDelay; }
 
 void KnobAkai::prepare(float rate) {
     lib.prepare(rate);
@@ -234,6 +286,7 @@ void KnobAkai::prepare(float rate) {
         if (fx == KnobAutoPan) pan.reset(lib);
         if (fx == KnobAutoWah) wah.reset(lib);
         if (fx == KnobBusComp) comp.reset(lib);
+        if (fx == KnobSampleDelay) sdelay.prepare(rate);
         first = true;
     }
 }
@@ -264,6 +317,11 @@ void KnobAkai::start(unsigned f, const float* values, unsigned count) {
         comp = AkaiBusComp {};
         for (unsigned n = 0; n < 7 && n < count; ++n) comp.set(n, whole(values[n], lo[n], hi[n]), lib);
         comp.reset(lib);
+    } else if (fx == KnobSampleDelay) {
+        sdelay.value[0] = count > 0 ? values[0] : 0.05f;
+        sdelay.value[1] = count > 1 ? values[1] : 0.0f;
+        sdelay.read[0] = sdelay.read[1] = 0;
+        sdelay.prepare(lib.rate);
     }
     first = true;
 }
@@ -274,7 +332,7 @@ void KnobAkai::set(unsigned n, float v) {
     else if (fx == KnobBusComp && n < 7) {
         static constexpr int lo[7] {0, 0, 0, -6, 1, 0, -50}, hi[7] {100, 100, 1, 24, 20, 100, 0};
         comp.set(n, whole(v, lo[n], hi[n]), lib);
-    }
+    } else if (fx == KnobSampleDelay) sdelay.set(n, v);
 }
 
 void KnobAkai::run() {
@@ -295,6 +353,7 @@ void KnobAkai::run() {
 // before, values within 1e-16 of 0 as 0; a full block is run and the two swapped.
 void KnobAkai::process(float* l, float* r, unsigned n) {
     if (fx == ~0u) return;
+    if (fx == KnobSampleDelay) { sdelay.process(l, r, n); return; }
     for (unsigned i = 0; i < n; ++i) {
         const float x0 = l[i], x1 = r[i];
         const float y0 = out[2 * at], y1 = out[2 * at + 1];

@@ -89,6 +89,22 @@ struct AkaiBusComp {
     void process(float* lr, const AkaiRate& lib);
 };
 
+// Sample Delay (SampleDelayFX, a JUCE processor of its own: prepare 0x299ecb0, process 0x299ef30; not run by
+// AkaiInsertEffect, so not late). Values in the state's order: LeftDelay, RightDelay (0..1 of 250 ms), LinkDelay,
+// UseSampleUnits (no Knob FX knob or state turns them on: played as off). Each side reads its line
+// trunc(rate x v / 4) frames back; a new time crossfades from the old read place over 512 frames (at 44.1 kHz).
+struct AkaiSampleDelay {
+    static constexpr unsigned most = 24001; // 96 kHz x 0.25 + 1
+    float value[2] {0.05f, 0};
+    float line[2][most] {};
+    int length = 1, write = 0, read[2] {0, 0}, old[2] {0, 0};
+    float fade[2] {0, 0}, step = 0, rate = 44100;
+    bool moved[2] {false, false};
+    void prepare(float r);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n);
+};
+
 // The Knob FX insert's Akai plug-ins as the stock app's AkaiInsertEffect plays them: the effect's list index
 // (stock_knob_fx.h) and its state's values (0..1, the state's order).
 class KnobAkai {
@@ -108,6 +124,7 @@ private:
     AkaiAutoPan pan;
     AkaiAutoWah wah;
     AkaiBusComp comp;
+    AkaiSampleDelay sdelay;
     void run();
 };
 

@@ -12541,12 +12541,12 @@ void stock_pad_fx_effects() {
     }
 }
 
-// The Knob FX insert's Akai plug-ins (engine/stock_akai.h): Auto-Pan (DryWet 0.88, Rate 1), Auto-Wah and Bus
-// Compressor on impulses, the frames as the stock app's plug-ins and AkaiInsertEffect give them (their code run on the
-// Mac), one 64-frame block late; in pieces of 100 frames the same.
+// The Knob FX insert's Akai plug-ins (engine/stock_akai.h): Auto-Pan (DryWet 0.88, Rate 1), Auto-Wah, Bus
+// Compressor and Sample Delay on impulses, the frames as the stock app's plug-ins and AkaiInsertEffect give them
+// (their code run on the Mac), one 64-frame block late (Sample Delay not); in pieces of 100 frames the same.
 void stock_knob_akai() {
     using stock::KnobAir;
-    CHECK(KnobAir::decoded(24) && KnobAir::decoded(23) && KnobAir::decoded(11) && stock::KnobAkai::decoded(24) && !stock::KnobAkai::decoded(22));
+    CHECK(KnobAir::decoded(24) && KnobAir::decoded(23) && KnobAir::decoded(11) && KnobAir::decoded(3) && stock::KnobAkai::decoded(24) && !stock::KnobAkai::decoded(22));
     for (unsigned piece : {64u, 100u}) {
         std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
         l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
@@ -12577,6 +12577,18 @@ void stock_knob_akai() {
         a.start(11, v, 7);
         for (size_t i = 0; i < l.size(); i += 100) a.process(&l[i], &r[i], unsigned(std::min<size_t>(100, l.size() - i)));
         CHECK(l[64] == 4.050815105438232f && r[1064] == 2.025407552719116f && l[3064] == 1.012703776359558f && r[3064] == -1.012703776359558f);
+    }
+    { // Sample Delay (not late; the stock app's own code nulls stock run kf's takes exactly): Left 0.13, Right 0.63 at
+      // 44.1 kHz read 1433 and 6945 frames back; at the start the dry sound fades into the delayed one over 512 frames
+        std::vector<float> l(8192, 0.0f), r(8192, 0.0f);
+        l[0] = 1; r[1000] = 0.5f;
+        KnobAir a; a.prepare(44100);
+        const float v[4] {0.13f, 0.63f, 0.0f, 0.0f};
+        a.start(3, v, 4);
+        for (size_t i = 0; i < l.size(); i += 100) a.process(&l[i], &r[i], unsigned(std::min<size_t>(100, l.size() - i)));
+        unsigned nonzero = 0;
+        for (size_t i = 0; i < l.size(); ++i) nonzero += (l[i] != 0) + (r[i] != 0);
+        CHECK(l[0] == 1.0f && l[1433] == 1.0f && r[7945] == 0.5f && nonzero == 3);
     }
 }
 
