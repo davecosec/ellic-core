@@ -100,6 +100,25 @@ struct NoiseGate {
     void process(float* l, float* r, unsigned n);
 };
 
+// AIR Soft Clipper (Air::H3M::SoftClipper). Parameters: Drive, Curve (Shape), PostGain, Mix, OutLevel, ADAA,
+// StereoLink, ReleaseMode, ReleaseTime, TruePeakLim. Each side x Drive through a tanh, sine or two-segment curve (as a
+// gain f(x) / x), then a peak limiter at 1 (an intersample estimate with True Peak). ADAA (anti-aliasing) is not made:
+// no Knob FX knob sets it and every Knob FX state has it off.
+struct SoftClipper {
+    float inv = 0, k = 0;
+    float value[10] {0.5f, 0.0f, 1.0f, 1.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.35f, 0.0f};
+    int curve = 0;
+    bool link = false, release_mode = false, true_peak = false;
+    float knee = 0.5f, release = 0, attack = 0;
+    float drive_to = 0, out_to = 0, post_to = 0, wet_to = 0, dry_to = 0;          // targets
+    float drive = 0, out = 0, post = 0, wet = 0, dry = 0;                          // now
+    float drive_step = 0, out_step = 0, post_step = 0, wet_step = 0, dry_step = 0;
+    float gain[2] {1, 1}, limit = 1, last[2] {}, before[2] {};
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
 // The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
 // own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
 // the sound through; their caller plays Melodee's stand-in.
@@ -123,6 +142,7 @@ private:
     TubeDrive tube;
     Ensemble ensemble;
     NoiseGate gate;
+    SoftClipper clipper;
 };
 
 } // namespace melodee::stock

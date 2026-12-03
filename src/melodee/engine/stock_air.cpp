@@ -525,13 +525,121 @@ void NoiseGate::process(float* l, float* r, unsigned n) {
     }
 }
 
+// Soft Clipper (Air::H3M::SoftClipper, ctor 0x4126c90, setParameter 0x4127f20, prepare 0x4128150, process 0x41279e0,
+// its curve 0x41274d0 in the stock app). Drive 1 x 10000^v % (x 0.01), Curve tanh(2 |x|) / |x|, sin(pi x / 2) / x or
+// (2 - |x|) |x| / x within +-1 (1 / |x| past it) with the knee 0.5, 2 / pi or 1 (1 / knee at 0), Post Level v^2, Mix
+// (wet 2 v up to 0.5, dry 1 - 2 (v - 0.5) above), Out Level 4 v^2. Out = Post x Mix x limiter x (x Drive through the
+// curve, x knee x max(1, Drive / knee) / Drive) + dry, x Out Level. The limiter at a peak over 1: 1 / peak at once,
+// back up by w(1.25 / rate) a frame (w the one-pole coefficient); True Peak adds the peak 0.00104976 past the larger
+// of the last two steps. Release Mode (off in Knob FX) lets each side's curve gain rise by w(250 / (Release ms x
+// rate)) a frame, Release 0.1 + 99.9 v^2 ms. Stereo Link (off in Knob FX) takes the smaller gain on both sides.
+// Gains glide by 32 / rate of the way a frame (steps set a call, 1e-6 snap).
+namespace {
+constexpr float clip_eps = 1e-6f;
+float clip_gain(float x, int curve, float knee) {
+    if (x == 0.0f) return 1.0f / knee;
+    if (curve == 0) { float a = std::fabs(x); return float(std::tanh(double(a + a))) / a; }
+    if (x > 1.0f) return 1.0f / x;
+    if (x < -1.0f) return -1.0f / x;
+    if (curve == 1) return float(std::sin(double(x * 0x1.921fb6p+0f))) / x;
+    return (x > 0.0f ? (2.0f - x) * x : (x + 2.0f) * x) / x;
+}
+} // namespace
+
+void SoftClipper::prepare(float rate) {
+    inv = 1.0f / rate;
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    for (unsigned n = 0; n < 10; ++n) set(n, value[n]);
+    post = post_to; wet = wet_to; dry = dry_to; drive = drive_to; out = out_to;
+    gain[0] = gain[1] = 1.0f;
+    limit = 1.0f;
+    last[0] = last[1] = before[0] = before[1] = 0.0f;
+    attack = one_pole(1.25f * inv);
+}
+
+void SoftClipper::set(unsigned n, float v) {
+    if (n >= 10) return;
+    value[n] = v;
+    switch (n) {
+    case 0: drive_to = expf_(v * 0x1.26bb1cp+3f) * 0x1.47ae14p-7f; break;
+    case 1:
+        curve = choice(v, 2);
+        knee = curve == 0 ? 0.5f : curve == 1 ? 0x1.45f306p-1f : 1.0f;
+        break;
+    case 2: post_to = v * v; break;
+    case 3:
+        if (v > 0.5f) { wet_to = 1.0f; dry_to = fma(0.5f - v, 2.0f, 1.0f); }
+        else { wet_to = v + v; dry_to = 1.0f; }
+        break;
+    case 4: out_to = v * v * 4.0f; break;
+    case 6: link = v > 0.5f; break;
+    case 7: release_mode = v > 0.5f; break;
+    case 8: release = one_pole(0x1.f3fffep+7f / fma(99.9f, v * v, 0.1f) * inv); break;
+    case 9: true_peak = v > 0.5f; break;
+    default: break; // 5: ADAA, not made
+    }
+}
+
+void SoftClipper::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        auto step = [&](float to, float& now) {
+            float s = (to - now) * k;
+            if (!(std::fabs(s) >= clip_eps)) { s = 0; now = to; }
+            return s;
+        };
+        wet_step = step(wet_to, wet);
+        dry_step = step(dry_to, dry);
+        drive_step = step(drive_to, drive);
+        out_step = step(out_to, out);
+        post_step = step(post_to, post);
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        post += post_step;
+        out += out_step;
+        drive += drive_step;
+        wet += wet_step;
+        dry += dry_step;
+        const float ratio = drive > knee ? drive / knee : 1.0f;
+        const float x0 = l[i], x1 = r[i];
+        float g0 = clip_gain(drive * x0, curve, knee), g1 = clip_gain(drive * x1, curve, knee);
+        if (release_mode) {
+            if (!(gain[0] > g0)) g0 = fma(release, g0 - gain[0], gain[0]);
+            if (!(gain[1] > g1)) g1 = fma(release, g1 - gain[1], gain[1]);
+        }
+        gain[0] = g0; gain[1] = g1;
+        if (link) gain[0] = gain[1] = g0 = g1 = std::fmin(g0, g1);
+        const float scale = knee * ratio;
+        const float y0 = x0 * scale * g0, y1 = x1 * scale * g1;
+        float p0 = std::fabs(y0), p1 = std::fabs(y1);
+        if (true_peak) {
+            float d0 = std::fabs(y0 - before[0]) >= std::fabs(y0 - last[0]) ? y0 - before[0] : y0 - last[0];
+            float d1 = std::fabs(y1 - before[1]) >= std::fabs(y1 - last[1]) ? y1 - before[1] : y1 - last[1];
+            p0 = std::fmax(p0, std::fabs(fma(0x1.133034p-10f, d0, y0)));
+            p1 = std::fmax(p1, std::fabs(fma(0x1.133034p-10f, d1, y1)));
+        }
+        const float peak = std::fmax(p1, p0);
+        before[0] = last[0]; before[1] = last[1];
+        last[0] = y0; last[1] = y1;
+        float g = limit;
+        if (peak > 1.0f) {
+            float to = 1.0f / peak;
+            g = to >= g ? fma(1.0f - g, attack, g) : to;
+        }
+        limit = fma(1.0f - g, attack, g);
+        const float w = post * wet * limit;
+        l[i] = out * fma(y0, w, x0 * dry);
+        r[i] = out * fma(y1, w, x1 * dry);
+    }
+}
+
 // The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
 // plays it, on the stock app's 64-frame grid.
 namespace {
-enum : unsigned { KnobNoiseGate = 15, KnobTubeDrive = 17, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return fx == KnobNoiseGate || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
 
 KnobAir::KnobAir() { prepare(96000); prepare(44100); }
 
@@ -542,6 +650,7 @@ void KnobAir::prepare(float r) {
     tube.prepare(r);
     ensemble.prepare(r);
     gate.prepare(r);
+    clipper.prepare(r);
     phase64 = 0;
 }
 
@@ -562,6 +671,9 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobNoiseGate) {
         for (unsigned n = 0; n < 7 && n < count; ++n) gate.value[n] = values[n];
         gate.prepare(rate);
+    } else if (fx == KnobSoftClipper) {
+        for (unsigned n = 0; n < 10 && n < count; ++n) clipper.value[n] = values[n];
+        clipper.prepare(rate);
     }
     phase64 = 0;
 }
@@ -572,6 +684,7 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobTubeDrive) tube.set(n, v);
     else if (fx == KnobEnsemble) ensemble.set(n, v);
     else if (fx == KnobNoiseGate) gate.set(n, v);
+    else if (fx == KnobSoftClipper) clipper.set(n, v);
 }
 
 void KnobAir::process(float* l, float* r, unsigned n) {
@@ -584,6 +697,7 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobPhaser) phaser.process(l + at, r + at, m, start, end);
         else if (fx == KnobTubeDrive) tube.process(l + at, r + at, m, start);
         else if (fx == KnobEnsemble) ensemble.process(l + at, r + at, m, start);
+        else if (fx == KnobSoftClipper) clipper.process(l + at, r + at, m, start);
         else gate.process(l + at, r + at, m);
         phase64 = end ? 0 : phase64 + m;
         at += m;
