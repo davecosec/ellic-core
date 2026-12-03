@@ -2594,7 +2594,7 @@ void MultiChorus::process(float* l, float* r, unsigned n, bool start) {
 }
 
 namespace {
-enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobLimiter = 12, KnobPumper = 13, KnobTransient = 14, KnobNoiseGate = 15, KnobAmpSim = 16, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobTapeDelay = 2, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobLimiter = 12, KnobPumper = 13, KnobTransient = 14, KnobNoiseGate = 15, KnobAmpSim = 16, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
 bool is_reverb(unsigned fx) { return fx == KnobReverbSmall || fx == KnobReverbMedium || fx == KnobReverbLarge; }
 } // namespace
 
@@ -2727,7 +2727,12 @@ void KnobAir::process(float* l, float* r, unsigned n) {
     const double pos = pos_; // the beats at the first frame here
     pos_ += double(n) * (bpm_ / 60.0 / double(rate));
     if (fx == ~0u) return;
-    if (KnobAkai::decoded(fx)) { akai.process(l, r, n); return; }
+    if (KnobAkai::decoded(fx)) {
+        akai.process(l, r, n);
+        if (fx == KnobTapeDelay) // its echoes (Feedbk up to 1.2) ring on as a delay's
+            for (unsigned f = 0; f < n && !ringing_; ++f) ringing_ = std::fabs(l[f]) > 1e-6f || std::fabs(r[f]) > 1e-6f;
+        return;
+    }
     unsigned at = 0;
     while (at < n) {
         const unsigned m = std::min(n - at, block - phase64);
