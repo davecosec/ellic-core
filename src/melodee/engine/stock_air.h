@@ -178,6 +178,35 @@ private:
     void design(bool reset);
 };
 
+// AIR Spring Reverb (Air::H3M::SpringReverb). Parameters: PreDelay, RevTime, LowCut, Diffusion, Width, Mix. Both
+// sides' sum, pre-delayed, through a spring's impulse response run at a third of the rate (two 4th-order 11 kHz low
+// passes around it, the response held between), a low shelf, four all-passes and four 0.2 s lines fed back into each
+// other; Width spreads two of their reads. A PreDelay change fades the reverb out and back in.
+struct SpringReverb {
+    struct Section { // the stock app's 4th-order low pass in double precision (0x4261740, 0x4261790 and its process)
+        double s[13] {};
+        void start(float cycles); // cutoff in cycles a frame
+        double tick(double x);
+    };
+    float rate = 44100, inv = 0, k = 0;
+    float value[6] {0.1f, 0.6f, 0.5f, 1.0f, 0.0f, 0.5f};
+    int a_size = 0, a_at = 0, b_size = 0, b_at = 0, predelay = 0, duck = 0, dec = 1, dec_n = 3, hist_at = 1, taps = 0;
+    bool pending = false;
+    float lp = 0, lc_to = 0, lc_gain_to = 0, lc = 0, lc_gain = 0, diff_a_to = 0, diff_b_to = 0, diff_a = 0, diff_b = 0;
+    float tap_c = 0, rt_to = 0, rt = 0, wet_to = 0, dry_to = 1, width_to = 0, wet = 0, dry = 1, width = 0;
+    float tap[4] {}, fir_out = 0, b_len = 0;
+    const float* ir = nullptr;
+    Section aa, post;
+    // call-wide steps and read offsets (set at a call's start)
+    float diff_a_step = 0, diff_b_step = 0, rt_step = 0, lc_step = 0, lc_gain_step = 0, width_step = 0, dry_step = 0, wet_step = 0;
+    int off_38 = 0, off_ap = 0, off[4] {}, off_b[5] {};
+    std::vector<float> a, b[4], hist;
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
 // The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
 // own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
 // the sound through; their caller plays Melodee's stand-in.
@@ -209,6 +238,7 @@ private:
     SoftClipper clipper;
     SaturationFilter bp;
     FinalDelay delay;
+    SpringReverb spring;
 };
 
 } // namespace melodee::stock

@@ -1003,15 +1003,224 @@ void FinalDelay::process(float* l, float* r, unsigned n, bool start, bool end) {
     if (end && changing && pos > 0x1.fae148p-1f) { time[0] = time_new[0]; time[1] = time_new[1]; pos = 0; }
 }
 
+// Spring Reverb (Air::H3M::SpringReverb, ctor 0x41304e0, setParameter 0x4130710, prepare 0x4130a00, process 0x412f9e0
+// in the stock app). Lines: one of 0.65 s (the input, the pre-delay and four nested all-passes at 0.29 s and on, their
+// lengths 0.275 x 0.72^n of the 0.2 s lines), four of 0.2 s read at 1, 0.72, 0.72^2, 0.72^3 of their length (the
+// last two through one-poles at 2500 Hz) and at 0.05 x 0.72^3 for the sides. The spring's impulse response
+// (stock_spring_ir.inc, from the stock binary) runs on every third frame (sixth above 64 kHz) between two 11 kHz low
+// passes of two all-pass sections each (0.1489, 0.6017 and their 2.2978, 3.2034 terms).
+namespace {
+#include "melodee/engine/stock_spring_ir.inc"
+int wrap(int x, int size) { return x >= size ? x - size : x; }
+} // namespace
+
+void SpringReverb::Section::start(float cycles) {
+    for (double& v : s) v = 0;
+    s[7] = -0x1.777a5d003b333p-26; s[8] = -0x1.af62fbb18bb1ep-25; s[9] = -0x1.30f27bb2fec68p-3;
+    s[10] = -0x1.2cb3983a1aee2p-24; s[11] = -0x1.341205bc01a3ap-1; s[12] = double(-1e-10f);
+    const double d = double(cycles);
+    if (d < 0x1.a36e2eb1c432dp-12 || d > 0x1.ff7ced916872bp-1) return; // not reached at 44.1 to 192 kHz
+    const double x = d * double(0x1.921fb6p+0f);
+    const double sn = std::sin(x), cs = std::cos(x);
+    const double a = (cs - sn) / (cs + sn), a2 = a * a;
+    const double n1 = 1.0 / std::fma(a2, 0x1.30f27bb2fec57p-3, 1.0), n2 = 1.0 / std::fma(a2, 0x1.341205bc01a37p-1, 1.0);
+    s[7] = a;
+    s[8] = a * 0x1.261e4f765fd8bp+1 * n1;
+    s[9] = -(n1 * (a2 + 0x1.30f27bb2fec57p-3));
+    s[10] = a * 0x1.9a0902de00d1cp+1 * n2;
+    s[11] = -(n2 * (a2 + 0x1.341205bc01a37p-1));
+}
+
+double SpringReverb::Section::tick(double in) {
+    const double x = std::fma(in, 0.5, s[12]);
+    double t1 = std::fma(s[4] - s[0], s[10], s[1]);
+    t1 = std::fma(s[5] - x, s[11], t1);
+    double t0 = std::fma(s[2] - s[0], s[8], s[1]);
+    t0 = std::fma(s[3] - x, s[9], t0);
+    const double u = std::fma(s[7], s[6] - t1, s[4]);
+    s[5] = s[4]; s[4] = t1; s[3] = s[2]; s[2] = t0; s[1] = s[0]; s[0] = x; s[6] = u;
+    return t0 + u;
+}
+
+void SpringReverb::reserve(float r) {
+    a.reserve(std::size_t(int(r * 0.65f) + 1));
+    for (auto& v : b) v.reserve(std::size_t(int(r * 0.2f) + 1));
+    hist.reserve(1000);
+}
+
+void SpringReverb::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    a_size = int(r * 0.65f) + 1;
+    a_at = 0;
+    a.assign(std::size_t(a_size), 0.0f);
+    b_size = int(r * 0.2f) + 1;
+    b_at = 0;
+    for (auto& v : b) v.assign(std::size_t(b_size), 0.0f);
+    lp = 0;
+    for (float& t : tap) t = 0;
+    tap_c = one_pole(inv * 2500.0f);
+    post.start(inv * 11000.0f);
+    aa.start(inv * 11000.0f);
+    fir_out = 0;
+    hist.assign(1000, 0.0f);
+    dec = 1;
+    hist_at = 1;
+    dec_n = 3;
+    for (float x = r; x > 64000.0f;) { const float was = x; dec_n += dec_n; x *= 0.5f; if (!(was > 128000.0f)) break; }
+    if (r > 46000.0f) { ir = spring_ir_48k; taps = 266; } else { ir = spring_ir_44k; taps = 244; }
+    for (unsigned n = 0; n < 6; ++n) set(n, value[n]);
+    lc = lc_to; lc_gain = lc_gain_to;
+    wet = wet_to; dry = dry_to; width = width_to; rt = rt_to; diff_a = diff_a_to; diff_b = diff_b_to;
+    pending = false;
+    duck = 0;
+    b_len = float(b_size - 1);
+    predelay = int(rate * 0.001f * (250.0f * (value[0] * value[0])));
+}
+
+void SpringReverb::set(unsigned n, float v) {
+    if (n >= 6) return;
+    const float was = value[n];
+    value[n] = v;
+    switch (n) {
+    case 0: // a new pre-delay: the reverb fades out, takes it, and comes back after 0.1 s
+        if (std::fabs(v - was) > 0.001f) { pending = true; duck = int(rate * 0.1f); }
+        break;
+    case 1: rt_to = fma(v, 0.4f, 0.5f); set(3, value[3]); break;
+    case 2:
+        lc_to = one_pole(fma(v * v, 1000.0f, 100.0f) * inv);
+        lc_gain_to = fma((1.0f - v) * (1.0f - v), 4.0f, -1.0f);
+        break;
+    case 3: {
+        diff_a_to = v * 0.5f;
+        const float c = fma(value[1], 0.15f, 0.25f);
+        diff_b_to = v * c + c;
+        break;
+    }
+    case 4: width_to = (1.0f - v) * 0.5f; set(5, value[5]); break;
+    default: {
+        dry_to = 1.0f - v * v;
+        wet_to = fma(-value[4], 0.07f, 0.4f) * (v <= 0.5f ? v * v : v * 0.5f);
+        break;
+    }
+    }
+}
+
+void SpringReverb::process(float* l, float* r, unsigned n, bool start) {
+    auto step = [&](float to, float& now) {
+        float s = (to - now) * k;
+        if (std::fabs(s) < 1e-6f) { s = 0; now = to; }
+        return s;
+    };
+    if (start) {
+        if (pending && wet < 1e-4f) { // faded out: the new pre-delay
+            pending = false;
+            b_len = float(b_size - 1);
+            predelay = int(rate * 0.001f * (250.0f * (value[0] * value[0])));
+        }
+        if (duck > 0) duck -= 64;
+        off_38 = int(rate * 0.038f);
+        off_ap = int(rate * 0.29f);
+        float t = b_len * 0.275f;
+        off[0] = int(t);
+        for (unsigned i = 1; i < 4; ++i) { t *= 0.72f; off[i] = int(t); }
+        diff_a_step = step(diff_a_to, diff_a);
+        diff_b_step = step(diff_b_to, diff_b);
+        rt_step = step(rt_to, rt);
+        lc_step = step(lc_to, lc);
+        lc_gain_step = step(lc_gain_to, lc_gain);
+        float u = b_len;
+        off_b[0] = int(u);
+        u *= 0.72f; off_b[1] = int(u);
+        u *= 0.72f; off_b[2] = int(u);
+        u *= 0.72f; off_b[3] = int(u);
+        off_b[4] = int(u * 0.05f);
+        width_step = step(width_to, width);
+        dry_step = step(dry_to, dry);
+        wet_step = step(pending || duck > 0 ? 0.0f : wet_to, wet);
+    }
+    for (unsigned f = 0; f < n; ++f) {
+        const float x0 = l[f], x1 = r[f];
+        const int w = a_at;
+        a[std::size_t(w)] = (x0 + x1) + 1e-8f;
+        a_at = w == 0 ? a_size - 1 : w - 1;
+        const int pd = wrap(w + predelay, a_size);
+        const double in = double(fma(a[std::size_t(wrap(pd + off_38, a_size))], 0.5f, a[std::size_t(pd)]));
+        const double low = aa.tick(in);
+        if (--dec == 0) { // the spring's response, at a third of the rate (as summed in the stock app's four lanes)
+            dec = dec_n;
+            hist_at = hist_at == 0 ? 999 : hist_at - 1;
+            hist[std::size_t(hist_at)] = float(low);
+            const int first = std::min(1000 - hist_at, taps);
+            auto sum = [&](const float* t, const float* h, int count, float acc, bool table_first) {
+                int j = 0;
+                if (count > 3) {
+                    float lane[4] {};
+                    for (; j + 4 <= count; j += 4)
+                        for (int q = 0; q < 4; ++q) lane[q] = fma(t[j + q], h[j + q], lane[q]);
+                    acc = table_first ? (lane[0] + lane[1]) + (lane[2] + lane[3]) : acc + ((lane[0] + lane[1]) + (lane[2] + lane[3]));
+                }
+                for (; j < count; ++j) acc = table_first ? fma(t[j], h[j], acc) : fma(h[j], t[j], acc);
+                return acc;
+            };
+            float acc = sum(ir, &hist[std::size_t(hist_at)], first, 0.0f, true);
+            if (first < taps) acc = sum(ir + first, hist.data(), taps - first, acc, false);
+            fir_out = acc;
+        }
+        float x = float(post.tick(double(fir_out)));
+        {   // the low shelf: Low Cut's one-pole, its part taken out (above) or added (below 0.5)
+            const float c = lc, g = lc_gain;
+            lc += lc_step;
+            lc_gain += lc_gain_step;
+            const float d = x - lp;
+            const float y = 1e-8f + x;
+            lp = fma(c, d, lp);
+            x = fma(g, lp, y);
+        }
+        int p[5];
+        p[0] = wrap(w + off_ap, a_size);
+        for (unsigned i = 0; i < 4; ++i) p[i + 1] = wrap(p[i] + off[i], a_size);
+        float v = x;
+        for (unsigned i = 0; i < 4; ++i) { // nested all-passes: each writes where the one before read
+            const float c = i < 2 ? diff_a : diff_b;
+            const float next = fma(-c, v, a[std::size_t(p[i + 1])]);
+            a[std::size_t(p[i])] = fma(c, next, v);
+            v = next;
+        }
+        rt += rt_step;
+        diff_a += diff_a_step;
+        diff_b += diff_b_step;
+        b_at = b_at == 0 ? b_size - 1 : b_at - 1;
+        const float y = fma(rt, ((tap[0] + tap[1]) + tap[2]) + tap[3], v);
+        for (unsigned i = 0; i < 4; ++i) b[i][std::size_t(b_at)] = fma(y, 0.5f, -(rt * tap[i]));
+        auto at = [&](unsigned i, int d) { return b[i][std::size_t(wrap(b_at + d, b_size))]; };
+        tap[0] = at(0, off_b[0]);
+        const float side0 = at(0, off_b[4]);
+        tap[1] = at(1, off_b[1]);
+        const float side1 = at(1, off_b[4]);
+        tap[2] = fma(tap_c, at(2, off_b[2]) - tap[2], tap[2]);
+        tap[3] = fma(tap_c, at(3, off_b[3]) - tap[3], tap[3]);
+        width += width_step;
+        wet += wet_step;
+        dry += dry_step;
+        const float d = side1 - side0;
+        const float sl = fma(width, d, x + side0), sr = fma(-width, d, x + side1);
+        l[f] = fma(dry, x0, wet * sl);
+        r[f] = fma(dry, x1, sr * wet);
+    }
+}
+
 // The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
 // plays it, on the stock app's 64-frame grid.
 namespace {
-enum : unsigned { KnobDelay = 0, KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobDelay = 0, KnobSpring = 7, KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return fx == KnobDelay || fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return fx == KnobDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
 
-KnobAir::KnobAir() { delay.reserve(96000); prepare(96000); prepare(44100); }
+KnobAir::KnobAir() { delay.reserve(96000); spring.reserve(96000); prepare(96000); prepare(44100); }
 
 void KnobAir::prepare(float r) {
     rate = r;
@@ -1022,7 +1231,8 @@ void KnobAir::prepare(float r) {
     gate.prepare(r);
     clipper.prepare(r);
     bp.prepare(r);
-    if (fx == KnobDelay) delay.prepare(r); // its 4 s line only for the effect in use
+    if (fx == KnobDelay) delay.prepare(r); // their lines only for the effect in use
+    if (fx == KnobSpring) spring.prepare(r);
     phase64 = 0;
 }
 
@@ -1059,6 +1269,9 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
         for (unsigned n = 0; n < 10 && n < count; ++n) delay.value[n] = values[n];
         delay.bpm = bpm_;
         delay.prepare(rate);
+    } else if (fx == KnobSpring) {
+        for (unsigned n = 0; n < 6 && n < count; ++n) spring.value[n] = values[n];
+        spring.prepare(rate);
     }
     phase64 = 0;
 }
@@ -1072,6 +1285,7 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobSoftClipper) clipper.set(n, v);
     else if (fx == KnobBPFilter) bp.set(n, v);
     else if (fx == KnobDelay) delay.set(n, v);
+    else if (fx == KnobSpring) spring.set(n, v);
 }
 
 void KnobAir::process(float* l, float* r, unsigned n) {
@@ -1088,11 +1302,12 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobSoftClipper) clipper.process(l + at, r + at, m, start);
         else if (fx == KnobBPFilter) bp.process(l + at, r + at, m, start);
         else if (fx == KnobDelay) delay.process(l + at, r + at, m, start, end);
+        else if (fx == KnobSpring) spring.process(l + at, r + at, m, start);
         else gate.process(l + at, r + at, m);
         phase64 = end ? 0 : phase64 + m;
         at += m;
     }
-    if (fx == KnobDelay)
+    if (fx == KnobDelay || fx == KnobSpring)
         for (unsigned f = 0; f < n && !ringing_; ++f) ringing_ = std::fabs(l[f]) > 1e-6f || std::fabs(r[f]) > 1e-6f;
 }
 
