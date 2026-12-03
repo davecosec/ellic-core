@@ -147,6 +147,13 @@ std::string stock_knob_text(unsigned fx, unsigned k, float v) {
     return number(p.format, x);
 }
 
+float stock_knob_fill(unsigned fx, unsigned k, float v) {
+    v = std::clamp(v, 0.0f, 1.0f);
+    if (k >= 6 || knob_of(fx, k).show != Show::List || knob_of(fx, k).count < 2) return v;
+    const unsigned last = knob_of(fx, k).count - 1u;
+    return float(std::clamp(std::floor(double(v) * last + 0.5), 0.0, double(last)) / last); // as stock_knob_text's choice
+}
+
 std::array<float, stock_knob_values> stock_knob_defaults(unsigned fx) {
     std::array<float, stock_knob_values> v {};
     read_stock_knob_state(fx, stock_knob_fx(fx).state, v);

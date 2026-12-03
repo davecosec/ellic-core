@@ -183,6 +183,17 @@ void EngineHost::use_stock_comp() {
     stock_comp_apply();
 }
 
+void EngineHost::use_stock_pad_fx() {
+    if (stock_pad) return;
+    stock_pad = std::make_unique<stock::PadFxBank>();
+    stock_pad_rate = dsp::sample_rate();
+    stock_pad->prepare(stock_pad_rate);
+}
+
+void EngineHost::stock_pad_apply(const Project::StockPadFx& values) {
+    if (stock_pad) stock_pad->set_values(values.on ? values.values : stock::PadFxBank::defaults());
+}
+
 // The project's values into the stock app's Compressor; a project without one (or its insert off) as bypassed.
 void EngineHost::stock_comp_apply() {
     if (!stock_comp) return;
@@ -275,6 +286,7 @@ void EngineHost::load_state(const Project& project, bool keep_loops) {
     if (stock_pads) stock_knob_setup();
     stock_comp_values = project.stock_comp;
     stock_comp_apply();
+    stock_pad_apply(project.stock_pad_fx);
     song = project.song;
     global_tempo = project.tempo; swing = project.swing;
     seq_tempo = project.seq_tempo; pattern_tempo = project.pattern_tempo;
@@ -770,7 +782,7 @@ void EngineHost::apply(const Command& c) {
     case Type::SongPunchCount: song.punch_count = uint16_t(std::clamp<int>(c.value, 0, song_punches)); break;
     case Type::SongRecord: song_recording = c.value != 0; break;
     case Type::PunchOn: {
-        PendingPunch p {true, c.track, PunchKind((c.index & 0xff) % punch_count), std::clamp<int>(c.value, 0, 100) / 100.0f,
+        PendingPunch p {true, c.track, PunchKind((c.index & 0xff) % punch_count), punch_depth_of(c.value),
                         unsigned(c.pattern & 3), unsigned((c.pattern >> 4) & 3) % 3};
         unsigned s = c.position ? (c.position - 1) % live_slots : 0;
         live_punch = true;
@@ -791,8 +803,8 @@ void EngineHost::apply(const Command& c) {
     case Type::PunchDepth:
         for (unsigned s = 0; s < live_slots; ++s) {
             if (c.position && (c.position - 1) % live_slots != s) continue; // 0: every slot (K1 depth)
-            live[s].punch.set_depth(std::clamp<int>(c.value, 0, 100) / 100.0f);
-            live[s].pending.depth = std::clamp<int>(c.value, 0, 100) / 100.0f;
+            live[s].punch.set_depth(punch_depth_of(c.value));
+            live[s].pending.depth = punch_depth_of(c.value);
         }
         break;
     case Type::PunchParam: {
@@ -908,6 +920,13 @@ void EngineHost::apply(const Command& c) {
         break; // another source starts the ring again (its key)
     }
     case Type::RecallMix: recall_mix.store(c.value != 0, std::memory_order_relaxed); break;
+    case Type::StockPadFxValue:
+        if (stock_pad && c.index < 16 && c.pattern < 3) {
+            float v;
+            std::memcpy(&v, &c.position, sizeof v);
+            if (v >= 0 && v <= 1) stock_pad->set_value(c.index, c.pattern, v);
+        }
+        break;
     case Type::RecordAutoEnd: auto_quiet = c.position; auto_silence_db = float(c.value); break;
     case Type::RecordGain: record_gain = std::pow(10.0f, std::clamp<int>(c.value, -24, 24) / 20.0f); break;
     case Type::RecordNow: take.start_now(); break;
@@ -1157,15 +1176,19 @@ void EngineHost::apply(const Command& c) {
         }
         break;
     case Type::Pattern:
-        if (c.value < 0) { // off (sequence links): the track stops on the next bar (stopped: from the next Play)
+        if (c.value < 0) { // off (sequence links): the track stops on its bar (LaunchAt; stopped: from the next Play)
             if (song_mode) break;
             slot.queued = 255;
-            if (running) slot.off_queued = true;
+            if (running) { slot.off_queued = true; slot.launch_when = c.pattern; slot.launch_at = launch_tick(c.track % track_count, c.pattern, tick_now); }
             else slot.off = true;
             break;
         }
         slot.off_queued = false;
-        if (running && !song_mode) slot.queued = uint8_t(c.value % pattern_count);
+        if (running && !song_mode) { // on its bar (LaunchAt), worked out from the pattern playing now
+            slot.queued = uint8_t(c.value % pattern_count);
+            slot.launch_when = c.pattern;
+            slot.launch_at = launch_tick(c.track % track_count, c.pattern, tick_now);
+        }
         else if (!song_mode) { slot.set_pattern(uint8_t(c.value % pattern_count)); slot.queued = 255; slot.off = false; lead = slot.pattern; follow_tempo(); }
         patterns_now[c.track % track_count].store(slot.pattern, std::memory_order_relaxed);
         if (!running && slot.kind == EngineKind::Midi) midi_program(c.track % track_count, frame_now, false); // roadmap P4: its own program
@@ -1202,7 +1225,10 @@ void EngineHost::apply(const Command& c) {
         follow_lane();
         break;
     case Type::SceneTempo: // roadmap P5: on the bar the scene's patterns launch on; stopped, at once
-        if (running && !song_mode) scene_tempo = uint16_t(std::clamp<int>(c.value, 300, 3000));
+        if (running && !song_mode) {
+            scene_tempo = uint16_t(std::clamp<int>(c.value, 300, 3000));
+            scene_when = c.pattern; scene_at = launch_tick(0, c.pattern, tick_now);
+        }
         else { global_tempo = uint16_t(std::clamp<int>(c.value, 300, 3000)); scene_tempo = 0; follow_tempo(); }
         break;
     case Type::SceneMutes: { // the mutes a scene keeps: on the bar its patterns launch on; stopped, at once
@@ -1210,6 +1236,7 @@ void EngineHost::apply(const Command& c) {
         scene_mute_set = uint16_t(scene_mute_set | tracks);
         scene_mute_on = uint16_t((scene_mute_on & ~tracks) | (uint16_t(c.value) & tracks));
         if (!running || song_mode) scene_mutes_now();
+        else { scene_when = c.pattern; scene_at = launch_tick(0, c.pattern, tick_now); }
         break;
     }
     case Type::Play:
@@ -1266,6 +1293,7 @@ void EngineHost::apply(const Command& c) {
         in_song.store(false, std::memory_order_relaxed);
         if (scene_tempo) { global_tempo = scene_tempo; scene_tempo = 0; } // roadmap P5: a scene's, still waiting for its bar: with its patterns, below
         scene_mutes_now(); // and its mutes
+        scene_at = 0;
         mutes_due(); // issue 40: and the hand's still waiting for their beat or bar
         pattern_lane = 0; // a pattern's own tempo changes with it
         follow_lane(); // roadmap P5: the project's tempo again
@@ -1312,6 +1340,7 @@ void EngineHost::apply(const Command& c) {
         for (auto& s : slots) { s.set_start(0); for (auto& skip : s.skips) skip.key = -1; }
         for (unsigned t = 0; t < track_count; ++t) fit_kept(t);    // pad-fx C: a kept punch the new place is not in lets go
         for (unsigned t = 0; t < track_count; ++t) plan_follow(t); // roadmap P5: counted from the patterns' top again
+        relaunch_waits();
         tick_count.store(tick_now, std::memory_order_relaxed);
         break;
     case Type::Recorded: {
@@ -2323,12 +2352,11 @@ void EngineHost::bar_start() {
     if (!song_mode) {
         for (unsigned t = 0; t < track_count; ++t) {
             auto& slot = slots[t];
-            if (slot.off_queued) { slot.off_queued = false; slot.off = true; stop_track(t); continue; } // off (sequence links)
-            if (slot.queued == 255) continue;
-            if (stock_launch && running && patterns[t][slot.pattern]) { // the stock app's: when the sequence playing ends
-                const uint32_t length = std::max<uint32_t>(patterns[t][slot.pattern]->length, 1);
-                if ((tick_now - slot.start) % length) continue;
+            if (slot.off_queued) { // off (sequence links), on its bar
+                if (tick_now >= slot.launch_at) { slot.off_queued = false; slot.off = true; stop_track(t); }
+                continue;
             }
+            if (slot.queued == 255 || !launch_due(t, tick_now)) continue;
             // A MIDI track that read this launch ahead (play_ahead()) sent these already, ahead of the notes it sent.
             const bool sent = slot.kind == EngineKind::Midi && slot.ahead_bar == tick_now && slot.ahead_queued == slot.queued;
             if (slot.kind == EngineKind::Midi && slot.queued != slot.pattern && !sent) midi_all_off(t, early_frame(t)); // the old pattern's notes end
@@ -2341,8 +2369,10 @@ void EngineHost::bar_start() {
             if (slot.silent) { slot.silent = false; stopped_now.fetch_and(~(1u << t), std::memory_order_relaxed); } // after a STOP (roadmap P5)
             plan_follow(t);
         }
-        if (scene_tempo) { global_tempo = scene_tempo; scene_tempo = 0; } // roadmap P5: a scene's, with its patterns
-        scene_mutes_now(); // and its mutes
+        if (tick_now >= scene_at) { // roadmap P5: a scene's tempo and mutes, with its patterns
+            if (scene_tempo) { global_tempo = scene_tempo; scene_tempo = 0; }
+            scene_mutes_now();
+        }
         follow_tempo(); // BPM per pattern: the one launched last leads
         return;
     }
@@ -2359,6 +2389,47 @@ void EngineHost::bar_start() {
         return;
     }
     clips_at_bar(false);
+}
+
+uint32_t EngineHost::pattern_end(unsigned t, uint32_t now) const {
+    const auto& slot = slots[t % track_count];
+    const Pattern* pattern = patterns[t % track_count][slot.pattern];
+    if (!running || song_mode || slot.silent || slot.off || !pattern || pattern->empty()) return 0;
+    return pass_end_bar(now, slot.start, pattern->length, bar);
+}
+
+uint32_t EngineHost::sequence_end(uint32_t now) const {
+    uint32_t longest = 0, at = 0;
+    for (unsigned t = 0; t < track_count; ++t) {
+        const uint32_t end = pattern_end(t, now);
+        if (!end) continue;
+        const uint32_t length = patterns[t][slots[t].pattern]->length;
+        if (length > longest || (length == longest && end > at)) { longest = length; at = end; }
+    }
+    return at;
+}
+
+uint32_t EngineHost::launch_tick(unsigned t, uint8_t when, uint32_t now) const {
+    if (stock_launch) return 0; // the stock app's: launch_due() asks each track's own pattern at each bar line
+    switch (LaunchAt(when)) {
+    case LaunchAt::PatternEnd: return pattern_end(t, now);
+    case LaunchAt::SequenceEnd: return sequence_end(now);
+    default: return 0;
+    }
+}
+
+bool EngineHost::launch_due(unsigned t, uint32_t tick) const {
+    const auto& slot = slots[t % track_count];
+    const Pattern* pattern = patterns[t % track_count][slot.pattern];
+    if (stock_launch && running && pattern) return (tick - slot.start) % std::max<uint32_t>(pattern->length, 1) == 0;
+    return tick >= slot.launch_at;
+}
+
+// From a tick on: a pattern on its top at the new place has its pass still to play, not one just ended.
+void EngineHost::relaunch_waits() {
+    for (unsigned t = 0; t < track_count; ++t)
+        if (slots[t].queued != 255 || slots[t].off_queued) slots[t].launch_at = launch_tick(t, slots[t].launch_when, tick_now + 1);
+    if (scene_tempo || scene_mute_set) scene_at = launch_tick(0, scene_when, tick_now + 1);
 }
 
 // A follow action's STOP, or off (sequence links): what the track holds lets go, and its pattern is silent until a
@@ -2506,6 +2577,7 @@ void EngineHost::mtc_place(double seconds) {
         tick_now = at;
         for (auto& s : slots) s.set_start(0);
         for (unsigned t = 0; t < track_count; ++t) fit_kept(t); // pad-fx C: as Locate
+        relaunch_waits();
     }
     tick_count.store(tick_now, std::memory_order_relaxed);
     restart_ahead();
@@ -3064,7 +3136,17 @@ void EngineHost::start_live(unsigned s, const PendingPunch& p) {
 // crossfade into what came before its slice, and the tape kinds read behind their start.
 void EngineHost::run_live(uint8_t target, float* left, float* right, unsigned frames) {
     for (auto& k : kept) if (k.target == target) k.punch.process(left, right, frames); // pad-fx C: the pattern's, first
-    for (auto& l : live) if (l.target == target) l.punch.process(left, right, frames);
+    for (auto& l : live) if (l.target == target && !stock_pad_kind(l.punch.kind_now())) l.punch.process(left, right, frames);
+    if (stock_pad && target == 255) { // use_stock_pad_fx(): the stock app's, each at its slot's depth while held
+        if (dsp::sample_rate() != stock_pad_rate) { stock_pad_rate = dsp::sample_rate(); stock_pad->prepare(stock_pad_rate); }
+        stock_pad->set_tempo(float(tempo) / 10.0f);
+        std::array<float, stock::PadFxBank::count> amount {};
+        for (auto& l : live)
+            if (l.target == 255 && l.punch.on() && stock_pad_kind(l.punch.kind_now()))
+                amount[unsigned(l.punch.kind_now()) - punch_mpc_first] = l.punch.depth_now();
+        for (unsigned fx = 0; fx < stock::PadFxBank::count; ++fx) stock_pad->set_amount(fx, amount[fx]);
+        stock_pad->process(left, right, frames);
+    }
 }
 
 void EngineHost::start_flex() {
@@ -3351,6 +3433,7 @@ void EngineHost::tick() {
         Speed sp = speed_of(speeds_now[t].load(std::memory_order_relaxed)); // published as written (its pattern plays scaled)
         const uint32_t heard = directed(t, pattern, at, end, base, pass).from; // the step it plays, backward or shuffled
         positions_now[t].store(int(uint64_t(heard) * sp.num / sp.den), std::memory_order_relaxed);
+        starts_now[t].store(slot.start, std::memory_order_relaxed);
         if (!pattern.punches.empty()) play_pattern_punches(t, pattern, at, end); // pad-fx C: punches kept with it
         passes_now[t].store(pass, std::memory_order_relaxed);
         if (at == 0 && int(t) == cue_track) { take.go(block_at); cue_track = -1; } // Rec length Seq: the take starts with the pattern
@@ -3449,14 +3532,17 @@ void EngineHost::play_ahead(unsigned t, Slot& slot, bool seq) {
     slot.ahead_bar = slot.ahead_bar != UINT32_MAX && slot.ahead_bar <= tick_now ? UINT32_MAX : slot.ahead_bar;
     const uint32_t next_bar = (tick_now / bar + 1) * bar;
     uint32_t last = tick_now + lead;
-    if (song_mode || slot.chained || slot.off_queued || (scene_mute_set >> t & 1)) last = std::min(last, next_bar - 1); // off, or a scene's mute: nothing past its bar
+    // A launch, an off or a scene's mute waiting for a later bar line (Launch at the end): the pattern plays on past this one.
+    const bool launches = slot.queued != 255 && launch_due(t, next_bar);
+    const bool stops = slot.off_queued && next_bar >= slot.launch_at, muted = (scene_mute_set >> t & 1) && next_bar >= scene_at;
+    if (song_mode || slot.chained || stops || muted) last = std::min(last, next_bar - 1); // off, or a scene's mute: nothing past its bar
     if (slot.follow_do && slot.follow_at > tick_now) last = std::min(last, slot.follow_at - 1);
     // From where the read-ahead got to (the ticks before it were read already), the frames from this tick to it
     // counted at once and carried as they are, rounded once each tick.
     uint32_t tk = std::max(tick_now, slot.ahead_next);
     double to = tk > last ? 0.0 : ticks_frames(tick_now, tk);
     for (; tk <= last; to += tick_samples(tk), ++tk) {
-        const bool queued = tk >= next_bar && slot.queued != 255;
+        const bool queued = tk >= next_bar && launches;
         const int64_t shift = int64_t(std::lround(to)) - early;
         if (queued && slot.ahead_bar != next_bar) { // the launch's: the old pattern's notes end, the new one's program
             slot.ahead_bar = next_bar; slot.ahead_queued = slot.queued;
@@ -4271,7 +4357,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         peaks(0);
         stock_comp->process(master_l, master_r, frames);
         peaks(2);
-        comp_meter[4].store(stock_comp->gain_now(), std::memory_order_relaxed);
+        comp_meter[4].store(stock_comp->gain_last(), std::memory_order_relaxed);
     } else {
         comp.process(master_l, master_r, frames); // the master compressor (Shift + Pad 5), before main volume
     }

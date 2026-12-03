@@ -787,6 +787,8 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             const auto& instrument = instruments->getReference(n);
             const auto& layer = sounding_layer(instrument);
             if (layer.isVoid()) {
+                // An empty pad's route too: Knob FX's list turns every pad's (the stock app's: all 128).
+                if (stock_steps) track.pads[size_t(n)].stock_direct = integer(instrument["mixable"]["audioRoute"], "destination", 1) != 1;
                 // stock_steps: an empty pad's values as its instrument holds them, which a sample put on it starts from
                 const auto* layers = instrument["layersv"].getArray();
                 if (mapped && stock_steps && layers && !layers->isEmpty()) {

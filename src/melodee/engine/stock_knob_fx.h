@@ -45,6 +45,9 @@ int stock_knob_param(unsigned fx, unsigned k);
 // The card's label ("-" where the knob has none) and the value as the screen shows it ("1/16D", "2.11 kHz", "50 %").
 std::string stock_knob_label(unsigned fx, unsigned k);
 std::string stock_knob_text(unsigned fx, unsigned k, float value);
+// How far the card's bar is filled at `value`: the value, or for a list its choice's place (Amp Sim's 0.25 of 11
+// choices: 1x12", the third of ten steps).
+float stock_knob_fill(unsigned fx, unsigned k, float value);
 // The value a knob's CC sets: CC / 127 in hundredths; a list's choice / (choices - 1).
 float stock_knob_from_cc(unsigned fx, unsigned k, int cc);
 

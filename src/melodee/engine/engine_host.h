@@ -16,6 +16,7 @@
 #include "melodee/engine/effects.h"
 #include "melodee/engine/flex_shapes.h"
 #include "melodee/engine/stock_comp.h"
+#include "melodee/engine/stock_pad_fx.h"
 #include "melodee/engine/pad_fx_info.h"
 #include "melodee/engine/punch.h"
 #include "melodee/engine/render_pool.h"
@@ -278,6 +279,8 @@ public:
     uint32_t count_in_from() const { return count_from.load(std::memory_order_relaxed); }  // the tick the song starts on after it
     unsigned tempo_now() const { return tempo_shown.load(std::memory_order_relaxed); } // tenths of a BPM, as it plays
     unsigned pattern_of(unsigned track) const { return patterns_now[track % track_count].load(std::memory_order_relaxed); }
+    // The tick a track's pattern began on, as the ticks played (Launch at the end works its pass's end out from it).
+    uint32_t start_of(unsigned track) const { return starts_now[track % track_count].load(std::memory_order_relaxed); }
     // Roadmap P5: how many follow actions have come on a track, and the tracks a STOP left silent (a bit each).
     uint32_t follows_of(unsigned track) const { return follows_now[track % track_count].load(std::memory_order_relaxed); }
     uint32_t stopped_tracks() const { return stopped_now.load(std::memory_order_relaxed); }
@@ -323,8 +326,14 @@ public:
     // Amount, In Boost, Color, Bypass; the second sets it).
     void use_stock_comp();
     bool stock_comp_on() const { return stock_comp != nullptr; }
+    // Pad FX on the master as the stock MPC Sample app plays them (engine/stock_pad_fx.h) where it has them: a live
+    // slot holding one of those plays it from there at its depth, and its Punch stand-in stays quiet; the others are
+    // Melodee's stand-ins. Values: the project's (Project::stock_pad_fx; none in the file: the stock defaults), then
+    // Command StockPadFxValue. For sample-purist's Purist; called once, before the first block is rendered.
+    void use_stock_pad_fx();
+    bool stock_pad_fx_on() const { return stock_pad != nullptr; }
     // Its page's meters: n 0-1 the input's peaks (left, right), 2-3 the output's, falling 60 dB a second; 4 the gain
-    // taken, the lowest of the last block (1: none).
+    // taken as the stock app's page reads it, the last frame's gain from the curve (1: none).
     float stock_comp_meter(unsigned n) const { return n < 5 ? comp_meter[n].load(std::memory_order_relaxed) : 0.0f; }
     bool stock_pads_on() const { return stock_pads; }
     bool stock_flex_on() const { return stock_flex != nullptr; }
@@ -512,14 +521,18 @@ private:
         // into Knob FX (1) or not, and each send.
         Ease mix_l, mix_r, audible, knob_share;
         std::array<Ease, bus_count> sends_now {};
-        uint8_t pattern = 0, queued = 255; // queued: launches on the next bar
+        uint8_t pattern = 0, queued = 255; // queued: launches on a bar line, the first at or after launch_at
+        // The tick a queued launch or an off takes over on at the earliest (0: the next bar), as `launch_when`
+        // (LaunchAt) worked it out when it came, and again after a Locate (relaunch_waits()).
+        uint32_t launch_at = 0;
+        uint8_t launch_when = 0;
         uint8_t out = out_master;          // the mixer: where it plays, the master or a submix (Mix::out)
         uint8_t out_was = out_master;      // where it played in the last block (a change crosses over in the next)
         uint32_t start = 0;                // the tick its pattern started on
         int clip = -1;                     // in the song: the clip playing
         bool silent = false;               // in the song: no clip here
         // Off (sequence links): stopped by its scene or SEQ + STOP until a launch, through Play; off_queued: from the
-        // next bar (Command::Pattern with a value below 0).
+        // bar line launch_at says (Command::Pattern with a value below 0).
         bool off = false, off_queued = false;
         std::array<PendingOff, 32> offs {};
         // A note with Slide or Tie, held into the next note of its pattern, which takes it over (key: as the
@@ -698,6 +711,18 @@ private:
     FollowDice dice;
     uint16_t scene_tempo = 0; // a scene's tempo waiting for the bar its patterns launch on (0 none)
     uint16_t scene_mute_set = 0, scene_mute_on = 0; // a scene's mutes waiting for that bar: the tracks, those muted
+    uint32_t scene_at = 0; uint8_t scene_when = 0; // that bar at the earliest, as Slot::launch_at
+    // Launch at the end (LaunchAt): the tick a launch or off on track t sent at tick `now` takes over on at the
+    // earliest, 0 the next bar (stopped, the song, the stock app's launches, or nothing playing to wait for).
+    // pattern_end(): track t's pattern playing, the bar line at or after its pass's end (0: none playing);
+    // sequence_end(): the longest pattern playing on any track, its (the latest of those as long).
+    uint32_t launch_tick(unsigned t, uint8_t when, uint32_t now) const;
+    uint32_t pattern_end(unsigned t, uint32_t now) const;
+    uint32_t sequence_end(uint32_t now) const;
+    // Whether track t's queued launch takes over on the bar line at `tick` (the stock app's: when its pattern's pass
+    // ends there, use_stock_launch()).
+    bool launch_due(unsigned t, uint32_t tick) const;
+    void relaunch_waits(); // after a Locate: the launches, offs and a scene's tempo and mutes waiting, from the new place
     void scene_mutes_now(); // and now
     // Issue 40: mutes pressed while playing with Rec quantize on wait for the next step of the track's Q (the
     // command's position, in ticks): tracks' mutes and solos (the tracks, and on or off) and kit pads' mutes (a bit a
@@ -1006,6 +1031,17 @@ private:
     uint8_t repeat_swing = 50;               // its swing, 50..75
     int16_t repeat_shift = 0;                // its shift, ticks
     std::unique_ptr<stock::ColorCompressor> stock_comp; // use_stock_comp()
+    std::unique_ptr<stock::PadFxBank> stock_pad;        // use_stock_pad_fx()
+    float stock_pad_rate = 0;                           // the rate it was prepared for
+    bool stock_pad_kind(PunchKind kind) const {         // a kind it plays in place of the Punch
+        return stock_pad && punch_is_mpc(kind) && stock::PadFxBank::decoded(unsigned(kind) - punch_mpc_first);
+    }
+    void stock_pad_apply(const Project::StockPadFx& values);
+    // A punch's depth from PunchOn / PunchDepth's value: 0..100 percent; under use_stock_pad_fx() 0..127, the pad's
+    // velocity or pressure as the stock app reads it (its amount, value / 127).
+    float punch_depth_of(int value) const {
+        return stock_pad ? std::clamp(value, 0, 127) / 127.0f : std::clamp(value, 0, 100) / 100.0f;
+    }
     Project::StockComp stock_comp_values {};            // the project's, under use_stock_comp()
     float stock_comp_rate = 0;                          // the rate it was prepared for
     uint16_t stock_comp_low = 0;                        // a value's low 16 bits, until its high ones come
@@ -1254,6 +1290,7 @@ private:
     std::atomic<uint32_t> count_rest {0}, count_from {0};
     std::atomic<unsigned> tempo_shown {1200};
     std::array<std::atomic<unsigned>, track_count> patterns_now {};
+    std::array<std::atomic<uint32_t>, track_count> starts_now {};
     std::atomic<bool> in_song {false};
     std::atomic<unsigned> bar_now {0};
     std::array<std::atomic<float>, track_count> meters {};
