@@ -1212,15 +1212,169 @@ void SpringReverb::process(float* l, float* r, unsigned n, bool start) {
     }
 }
 
+// Diff Delay (Air::H3M::DiffusorDelayMKII, ctor 0x40d02c0, setParameter 0x40d0550, its times 0x40d0370, prepare
+// 0x40d0850, process 0x40cfc20, tempo change 0x40d04c0 in the stock app). Sync's 17 note lengths are frames a beat over
+// a list (0x669a740: 16 .. 0.25, plain note values but for the binary's rounding of 4/3, 2/3 and 1/3); free Delay 1 +
+// 999 v^2 ms; the time halved while 1.5 x it passes the line; Diffusion d spreads the heads by rate x d^2 x 0.04 and
+// sets the all-passes' lengths at 0.4 x d^2 x the shorter head x 0.3747, 0.2823, 0.7309, 1.
+namespace {
+constexpr float diff_notes[17] {16.0f, 8.0f, 6.0f, 0x1.555556p+2f, 4.0f, 3.0f, 0x1.555556p+1f, 2.0f, 1.5f, 0x1.5555p+0f, 1.0f,
+                                0.75f, 0x1.5556p-1f, 0.5f, 0.375f, 0x1.55553ep-2f, 0.25f};
+} // namespace
+
+void DiffusorDelay::reserve(float r) { line.reserve(std::size_t(int(r * 0x1.828f5cp+0f) + 100)); }
+
+void DiffusorDelay::tempo(double b) {
+    bpm = b;
+    const double per_frame = bpm * 0x1.1111111111111p-6 / double(rate);
+    beat = 1.0f / float(per_frame); // the stock app's tempo call: 1 / (beats a frame)
+    if (size > 0) times();          // not yet prepared: prepare() takes the tempo
+}
+
+void DiffusorDelay::times() {
+    float t;
+    if (sync) t = beat / diff_notes[choice(value[1], 16)];
+    else t = rate * 0.001f * fma(999.0f, value[1] * value[1], 1.0f);
+    const float last = float(size - 1);
+    while (t * 1.5f > last) t *= 0.5f;
+    const int a = int(t), b = int(rate * spread_to * 0.04f);
+    const int l = a + b, r = a - b >= 0 ? a - b : a;
+    if (l != time_to[0] || r != time_to[1]) ++changes;
+    time_to[0] = l;
+    time_to[1] = r;
+}
+
+void DiffusorDelay::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    {
+        const double per_frame = bpm * 0x1.1111111111111p-6 / double(rate);
+        beat = float(1.0 / per_frame); // the settings' frames a beat
+    }
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    size = int(r * 0x1.828f5cp+0f);
+    line.assign(std::size_t(size + 100), 0.0f);
+    for (unsigned n = 0; n < 9; ++n) set(n, value[n]);
+    at = 0;
+    damp = 0;
+    lc[0] = lc[1] = 0;
+    changes = seen = 0;
+    fading_in = fading_out = false;
+    fade = 0;
+    spread = spread_to;
+    time[0] = time_to[0];
+    time[1] = time_to[1];
+    pan[0] = pan_to[0];
+    pan[1] = pan_to[1];
+}
+
+void DiffusorDelay::set(unsigned n, float v) {
+    if (n >= 9) return;
+    value[n] = v;
+    switch (n) {
+    case 1: times(); break;
+    case 2: fb = v * 0x1.fd70a4p-1f; break;
+    case 3:
+        damp_c = 1.0f;
+        if (v < 0x1.f5c29p-1f) damp_c = 1.0f - expf_(-(fma(v * v, v * 95000.0f, 5000.0f) * inv));
+        break;
+    case 4: {
+        const float was = spread_to;
+        spread_to = v * v;
+        times();
+        if (spread_to != was) ++changes;
+        break;
+    }
+    case 5: sync = v >= 0.5f; times(); break;
+    case 6: lc_c = one_pole(expf_(v * 3.9120231f) * 20.0f * inv); break;
+    case 7:
+        if (v > 0.5f) { pan_to[1] = 1.0f; pan_to[0] = fma(0.5f - v, 2.0f, 1.0f); }
+        else { pan_to[0] = 1.0f; pan_to[1] = v + v; }
+        break;
+    case 8: width = v; break;
+    default: break;
+    }
+}
+
+void DiffusorDelay::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        for (unsigned c = 0; c < 2; ++c) {
+            pan_step[c] = (pan_to[c] - pan[c]) * k;
+            if (std::fabs(pan_step[c]) < 1e-6f) { pan_step[c] = 0; pan[c] = pan_to[c]; }
+        }
+        head[0] = time[0];
+        head[1] = time[1];
+        const float d = float(time[0] < time[1] ? time[0] : time[1]) * 0.4f * spread;
+        const int o[4] {int(d * 0x1.7fb15cp-2f), int(d * 0x1.21134p-2f), int(d * 0x1.763886p-1f), int(d)};
+        ap[0] = 1 + o[0];
+        for (unsigned i = 1; i < 4; ++i) ap[i] = ap[i - 1] + 1 + o[i];
+        const float m = value[0];
+        dry = fma(-m, m, 1.0f);
+        wet = fma(-m, m, m + m);
+        from_right = time[0] <= time[1];
+    }
+    auto pos = [&](int off) { return (at + off) % size; };
+    for (unsigned f = 0; f < n; ++f) {
+        if (!fading_out && !fading_in && changes != seen) { fading_out = true; fade = 0; }
+        const float x0 = l[f], x1 = r[f];
+        const float hl = line[std::size_t(pos(head[0]))], hr = line[std::size_t(pos(head[1]))];
+        pan[1] += pan_step[1];
+        pan[0] += pan_step[0];
+        lc[0] = fma(lc_c, hl - lc[0], lc[0]);
+        lc[1] = fma(lc_c, hr - lc[1], lc[1]);
+        const float right = hr - lc[1];
+        const float mid = (right - lc[0]) + hl, side = ((lc[0] - hl) + right) * (width * 0.5f);
+        float yl = fma(fma(mid, 0.5f, side), pan[0] * wet, dry * x0);
+        float yr = fma(fma(mid, 0.5f, -side), pan[1] * wet, dry * x1);
+        if (fading_out || fading_in) { yl = fma(fade, x0, (1.0f - fade) * yl); yr = fma(fade, x1, (1.0f - fade) * yr); }
+        l[f] = yl;
+        r[f] = yr;
+        damp = fma(fma(x0 + x1, 0.5f, fma(from_right ? hr : hl, fb, 1e-8f - damp)), damp_c, damp);
+        float w = damp;
+        if (fading_out || fading_in) w *= 1.0f - fade;
+        {   // three nested all-passes at 0.5, writing the line
+            const int p0 = pos(ap[0]), p1 = pos(ap[1]), p2 = pos(ap[2]), p3 = pos(ap[3]);
+            const float a = line[std::size_t(p0)] - w * 0.5f, ah = a * 0.5f;
+            line[std::size_t(at)] = ah + w;
+            const float b = line[std::size_t(p1)] - ah, bh = b * 0.5f;
+            line[std::size_t(p0)] = a + bh;
+            const float c = line[std::size_t(p2)] - bh, ch = c * 0.5f;
+            line[std::size_t(p1)] = ch + b;
+            const float e = line[std::size_t(p3)] - ch;
+            line[std::size_t(p2)] = fma(e, 0.5f, c);
+            line[std::size_t(p3)] = e;
+        }
+        at = at == 0 ? size - 1 : at - 1;
+        if (fading_out) {
+            fade += k;
+            if (fade > 0x1.ff7ceep-1f) { // faded out: the line cleared, the new times taken, fading in
+                std::fill(line.begin(), line.end(), 0.0f);
+                spread = spread_to;
+                time[0] = time_to[0];
+                time[1] = time_to[1];
+                seen = changes;
+                fading_out = false;
+                fading_in = true;
+                fade = 1.0f;
+            }
+        } else if (fading_in) {
+            const float g = fade - k;
+            if (g < 0.001f) { fading_in = false; fade = 0; }
+            else fade = g;
+        }
+    }
+}
+
 // The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
 // plays it, on the stock app's 64-frame grid.
 namespace {
-enum : unsigned { KnobDelay = 0, KnobSpring = 7, KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobSpring = 7, KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return fx == KnobDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
 
-KnobAir::KnobAir() { delay.reserve(96000); spring.reserve(96000); prepare(96000); prepare(44100); }
+KnobAir::KnobAir() { delay.reserve(96000); spring.reserve(96000); diff.reserve(96000); prepare(96000); prepare(44100); }
 
 void KnobAir::prepare(float r) {
     rate = r;
@@ -1233,6 +1387,7 @@ void KnobAir::prepare(float r) {
     bp.prepare(r);
     if (fx == KnobDelay) delay.prepare(r); // their lines only for the effect in use
     if (fx == KnobSpring) spring.prepare(r);
+    if (fx == KnobDiffDelay) diff.prepare(r);
     phase64 = 0;
 }
 
@@ -1240,6 +1395,7 @@ void KnobAir::tempo(double bpm) {
     if (!(bpm > 0) || bpm == bpm_) return; // none yet: the last one stays
     bpm_ = bpm;
     delay.tempo(bpm);
+    diff.tempo(bpm);
 }
 
 void KnobAir::start(unsigned f, const float* values, unsigned count) {
@@ -1272,6 +1428,10 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobSpring) {
         for (unsigned n = 0; n < 6 && n < count; ++n) spring.value[n] = values[n];
         spring.prepare(rate);
+    } else if (fx == KnobDiffDelay) {
+        for (unsigned n = 0; n < 9 && n < count; ++n) diff.value[n] = values[n];
+        diff.bpm = bpm_;
+        diff.prepare(rate);
     }
     phase64 = 0;
 }
@@ -1286,6 +1446,7 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobBPFilter) bp.set(n, v);
     else if (fx == KnobDelay) delay.set(n, v);
     else if (fx == KnobSpring) spring.set(n, v);
+    else if (fx == KnobDiffDelay) diff.set(n, v);
 }
 
 void KnobAir::process(float* l, float* r, unsigned n) {
@@ -1303,11 +1464,12 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobBPFilter) bp.process(l + at, r + at, m, start);
         else if (fx == KnobDelay) delay.process(l + at, r + at, m, start, end);
         else if (fx == KnobSpring) spring.process(l + at, r + at, m, start);
+        else if (fx == KnobDiffDelay) diff.process(l + at, r + at, m, start);
         else gate.process(l + at, r + at, m);
         phase64 = end ? 0 : phase64 + m;
         at += m;
     }
-    if (fx == KnobDelay || fx == KnobSpring)
+    if (fx == KnobDelay || fx == KnobSpring || fx == KnobDiffDelay)
         for (unsigned f = 0; f < n && !ringing_; ++f) ringing_ = std::fabs(l[f]) > 1e-6f || std::fabs(r[f]) > 1e-6f;
 }
 

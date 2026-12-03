@@ -12514,11 +12514,11 @@ void stock_pad_fx_effects() {
 }
 
 // The Knob FX insert's AIR effects (engine/stock_air.h): Phaser at its defaults (Ninety) and at Tron, Feedback 0.7,
-// Tube Drive, Ensemble, Delay, Spring Reverb and Noise Gate, an impulse each side, the frames as the stock app's parts give them (their code run on the Mac);
+// Tube Drive, Ensemble, Delay, Diff Delay, Spring Reverb and Noise Gate, an impulse each side, the frames as the stock app's parts give them (their code run on the Mac);
 // the insert in pieces of any size plays as in the stock app's 64-frame calls.
 void stock_knob_air() {
     using stock::KnobAir;
-    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && KnobAir::decoded(7) && !KnobAir::decoded(9) && !KnobAir::decoded(1));
+    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && KnobAir::decoded(7) && KnobAir::decoded(1) && !KnobAir::decoded(9) && !KnobAir::decoded(2));
     auto impulse = [](std::vector<float>& l, std::vector<float>& r) {
         l.assign(4096, 0.0f); r.assign(4096, 0.0f); l[0] = 1; r[1000] = 0.5f;
     };
@@ -12576,6 +12576,15 @@ void stock_knob_air() {
         CHECK(l[0] == 0.7497622966766357f && r[1000] == 0.28908130526542664f && l[114] == -0.00010683623986551538f &&
               l[115] == -0.0002430090244160965f && l[2000] == -0.0011823037639260292f && r[3000] == 0.0011247362708672881f &&
               l[4095] == 0.0005710780387744308f);
+    }
+    { // Diff Delay with Sync off, Delay 0.1, HiDamp 0.6, Diffusion 0.63 (Air::H3M::DiffusorDelayMKII run on the Mac)
+        stock::DiffusorDelay dd;
+        dd.value[1] = 0.1f; dd.value[3] = 0.6f; dd.value[4] = 0.63f; dd.value[5] = 0;
+        dd.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) dd.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.8399999737739563f && r[1000] == 0.4248875081539154f && l[299] == 0.00876228790730238f &&
+              l[3000] == 0.001767555484548211f && r[4095] == -0.0001712100929580629f);
     }
     { // Noise Gate at Threshold 0.9, Attack 0.3, Hold 0.05, Release 0.2, Depth 0.5 on a sine that stops (its code run on the Mac)
         stock::NoiseGate g; g.prepare(44100);

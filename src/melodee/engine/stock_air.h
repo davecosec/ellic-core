@@ -207,6 +207,34 @@ struct SpringReverb {
     void process(float* l, float* r, unsigned n, bool start);
 };
 
+// AIR Diff Delay (Air::H3M::DiffusorDelayMKII). Parameters: Mix, Delay, Fdbk, HiDamp, Diffusion, Sync, LoCut, Pan,
+// Width. One mono line of 1.51 s fed both sides' mean and the longer head through a damping one-pole, then three
+// nested all-passes (Diffusion's spread); two heads (the left one longer by Diffusion) high-passed (LoCut), spread by
+// Width and panned. A new time fades the delay out, clears the line and fades in.
+struct DiffusorDelay {
+    float rate = 44100, inv = 0, k = 0, beat = 22050; // beat: frames a beat
+    double bpm = 120;
+    float value[9] {0.4f, 0.4f, 0.5f, 0.35f, 0.4f, 1.0f, 0.0f, 0.5f, 1.0f};
+    bool sync = true, fading_out = false, fading_in = false;
+    int size = 0, at = 0, time_to[2] {}, time[2] {};
+    unsigned changes = 0, seen = 0;
+    float fb = 0, damp_c = 1, damp = 0, lc_c = 0, lc[2] {}, spread_to = 0, spread = 0, fade = 0, width = 1;
+    float pan_to[2] {1, 1}, pan[2] {1, 1};
+    // call-wide (set at a call's start)
+    float pan_step[2] {}, dry = 1, wet = 0, fade_end = 0.001f;
+    int head[2] {}, ap[4] {};
+    bool from_right = false;
+    std::vector<float> line;
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void tempo(double bpm);
+    void process(float* l, float* r, unsigned n, bool start);
+
+private:
+    void times();
+};
+
 // The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
 // own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
 // the sound through; their caller plays Melodee's stand-in.
@@ -239,6 +267,7 @@ private:
     SaturationFilter bp;
     FinalDelay delay;
     SpringReverb spring;
+    DiffusorDelay diff;
 };
 
 } // namespace melodee::stock
