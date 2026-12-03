@@ -21,5 +21,7 @@ processing; a pager thread maps and drops pages, and a dropped page's slot
 is reused only after the owner has passed twice. Each track has an extent
 past which it is never read, so lazily committed storage stays uncommitted
 while blank tape plays. It does not
-replace the tempo-synchronized Looper. `make test-tape` runs its portable
+replace the tempo-synchronized Looper. `engine/halfband.h` is a fixed 2:1
+decimator for voices rendered at twice the output rate (63 taps, flat to 0.8
+of the output's Nyquist, 70 dB down from 1.2 of it). `make test-tape` runs its portable
 standalone tests on macOS or Linux; the complete core suite runs them too.

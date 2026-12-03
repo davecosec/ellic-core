@@ -97,6 +97,7 @@
 #include "melodee/engine/recall_ring.h"
 #include "melodee/engine/bounce.h"
 #include "melodee/engine/looper.h"
+#include "halfband_tests.h"
 #include "tape_timeline_tests.h"
 #include <algorithm>
 #include <tuple>
@@ -12538,6 +12539,7 @@ void stock_song() {
 
 int main() {
     tape_timeline_tests();
+    halfband_tests();
     xpj_document_round_trip();
     xpj_upgrade_layout();
     xpj_stock_writes();

@@ -16,7 +16,7 @@ TEST_OBJECTS := $(patsubst %.cpp,build/obj/%.o,$(TEST_SOURCES))
 .PHONY: test test-tape
 test-tape: build/tape-timeline-tests
 	build/tape-timeline-tests
-build/tape-timeline-tests: tests/tape_timeline_tests.cpp tests/tape_timeline_tests.h src/melodee/engine/tape_timeline.h src/melodee/engine/tape_pages.h
+build/tape-timeline-tests: tests/tape_timeline_tests.cpp tests/tape_timeline_tests.h src/melodee/engine/tape_timeline.h src/melodee/engine/tape_pages.h tests/halfband_tests.h src/melodee/engine/halfband.h
 	@mkdir -p $(@D)
 	$(CXX) $(CORE_CPPFLAGS) $(CXXFLAGS) $< -o $@
 
