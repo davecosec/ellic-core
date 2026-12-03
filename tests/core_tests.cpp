@@ -58,6 +58,7 @@
 #include "melodee/engine/flex_shapes.h"
 #include "melodee/engine/stock_pad.h"
 #include "melodee/engine/stock_comp.h"
+#include "melodee/engine/stock_pad_fx.h"
 #include "melodee/shell/mpc_effect_state.h"
 #include "melodee/model/mod_matrix.h"
 #include "melodee/engine/arp.h"
@@ -12376,6 +12377,40 @@ void stock_knob_fx_list() {
 
 // The stock app's Pad FX (shell/mpc_effect_state.h Trigger FX, engine/pad_fx_info.h): values read and written, the
 // knobs' CC as the stock app keeps them, its cards' text and Melodee's values (stock run p7, CC 0 / 32 / 64 / 127).
+// Pad FX's effects as the stock app plays them (engine/stock_pad_fx.h): what each was read to do.
+void stock_pad_fx_effects() {
+    using stock::PadFxBank;
+    CHECK(PadFxBank::decoded(14) && PadFxBank::decoded(9) && !PadFxBank::decoded(15) && !PadFxBank::decoded(0));
+    auto run = [](PadFxBank& bank, std::vector<float>& l, std::vector<float>& r) {
+        for (size_t at = 0; at < l.size(); at += 100) bank.process(&l[at], &r[at], unsigned(std::min<size_t>(100, l.size() - at)));
+    };
+    { // Delay, 1/4 at 120 BPM, Feedback 49.5: fully wet at amount 1, the echo a beat on, the next at 0.495
+        PadFxBank bank; bank.prepare(44100); bank.set_tempo(120); bank.set_amount(14, 1);
+        std::vector<float> l(60000), r(60000);
+        l[5000] = 1;
+        run(bank, l, r);
+        CHECK(l[5000] == 0 && l[27050] == 1 && std::fabs(l[49100] - 0.495f) < 1e-6f && r[27050] == 0);
+    }
+    { // Rev Stepper, 1/4 at 120 BPM, Repeats 2: a beat let through, then backwards, then forwards
+        PadFxBank bank; bank.prepare(44100); bank.set_tempo(120); bank.set_amount(13, 0.5f);
+        std::vector<float> l(70000), r(70000);
+        for (size_t i = 0; i < l.size(); ++i) l[i] = float(i % 22050);
+        run(bank, l, r);
+        CHECK(l[100] == 100 && l[22050] == 22049 && l[44099] == 0 && l[44100] == 0 && l[66149] == 22049 && l[66150] == 0);
+    }
+    { // LoFi at full amount: Bitcrush 13 bits, a frame held 16 (Decimator 16.5); off, the sound as it comes
+        PadFxBank bank; bank.prepare(44100); bank.set_amount(9, 1);
+        std::vector<float> l(4000), r(4000);
+        for (size_t i = 0; i < l.size(); ++i) l[i] = 0.3f * std::sin(float(i) * 0.01f);
+        auto in = l;
+        run(bank, l, r);
+        CHECK(l[3000] == l[3001] && std::fabs(l[3000] * 8192 - std::round(l[3000] * 8192)) < 1e-3f);
+        PadFxBank off; std::vector<float> l2 = in, r2(4000);
+        run(off, l2, r2);
+        CHECK(l2 == in);
+    }
+}
+
 void stock_pad_fx_values() {
     const std::string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <PluginState><param id=\"Half Speed Latch\" value=\"0.0\"/>"
         "<param id=\"Half Speed 1\" value=\"0.5\"/><param id=\"Half Speed 2\" value=\"1.0\"/><param id=\"Half Speed 3\" value=\"0.5\"/>"
@@ -12674,6 +12709,7 @@ int main() {
     flex_beat_state();
     stock_compressor();
     stock_pad_fx_values();
+    stock_pad_fx_effects();
     stock_knob_fx_list();
     mpc_project_save_sample_names();
     empty_pads_round_trip();

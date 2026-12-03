@@ -16,6 +16,7 @@
 #include "melodee/engine/effects.h"
 #include "melodee/engine/flex_shapes.h"
 #include "melodee/engine/stock_comp.h"
+#include "melodee/engine/stock_pad_fx.h"
 #include "melodee/engine/pad_fx_info.h"
 #include "melodee/engine/punch.h"
 #include "melodee/engine/render_pool.h"
@@ -325,6 +326,12 @@ public:
     // Amount, In Boost, Color, Bypass; the second sets it).
     void use_stock_comp();
     bool stock_comp_on() const { return stock_comp != nullptr; }
+    // Pad FX on the master as the stock MPC Sample app plays them (engine/stock_pad_fx.h) where it has them: a live
+    // slot holding one of those plays it from there at its depth, and its Punch stand-in stays quiet; the others are
+    // Melodee's stand-ins. Values: the project's (Project::stock_pad_fx; none in the file: the stock defaults), then
+    // Command StockPadFxValue. For sample-purist's Purist; called once, before the first block is rendered.
+    void use_stock_pad_fx();
+    bool stock_pad_fx_on() const { return stock_pad != nullptr; }
     // Its page's meters: n 0-1 the input's peaks (left, right), 2-3 the output's, falling 60 dB a second; 4 the gain
     // taken, the lowest of the last block (1: none).
     float stock_comp_meter(unsigned n) const { return n < 5 ? comp_meter[n].load(std::memory_order_relaxed) : 0.0f; }
@@ -1024,6 +1031,12 @@ private:
     uint8_t repeat_swing = 50;               // its swing, 50..75
     int16_t repeat_shift = 0;                // its shift, ticks
     std::unique_ptr<stock::ColorCompressor> stock_comp; // use_stock_comp()
+    std::unique_ptr<stock::PadFxBank> stock_pad;        // use_stock_pad_fx()
+    float stock_pad_rate = 0;                           // the rate it was prepared for
+    bool stock_pad_kind(PunchKind kind) const {         // a kind it plays in place of the Punch
+        return stock_pad && punch_is_mpc(kind) && stock::PadFxBank::decoded(unsigned(kind) - punch_mpc_first);
+    }
+    void stock_pad_apply(const Project::StockPadFx& values);
     Project::StockComp stock_comp_values {};            // the project's, under use_stock_comp()
     float stock_comp_rate = 0;                          // the rate it was prepared for
     uint16_t stock_comp_low = 0;                        // a value's low 16 bits, until its high ones come

@@ -203,7 +203,10 @@ struct Command {
         AuditionLevel,
         // value 1: Audio Recall's ring keeps the mix as Resample takes it, whatever the source (an audio track's input
         // monitored meanwhile is in it through Monitor); 0: the source, as the meter and takes hear it.
-        RecallMix
+        RecallMix,
+        // Pad FX as the stock app's (EngineHost::use_stock_pad_fx): index = effect 0-15, pattern = its value 0-2,
+        // position = the value's float bits (0..1, the .xpj's Trigger FX "<name> 1..3").
+        StockPadFxValue
 
     };
     enum SubPart : uint16_t { SubLevel, SubPan, SubMute, SubSolo, SubSend0 }; // SubMix's index; SubSend0 + bus

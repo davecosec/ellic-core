@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+// Pad FX as the stock MPC Sample 1.4.0.8 app plays them (stock_pad_fx.h). Every step is the stock app's own, in single
+// precision with its fused multiply-adds, so a take nulls against the stock app's: the constants and tables here are
+// read from its machine code (sample-purist reference/session-1/FINDINGS.md "Pad FX: the effects").
+#include "melodee/engine/stock_pad_fx.h"
+#include <algorithm>
+#include <cmath>
+
+namespace melodee::stock {
+namespace {
+enum : unsigned { HalfSpeed, Chorus, Flanger, Phaser, Comb, LpFilter, HpFilter, BpFilter, RingMod, LoFi, Color, Granulator,
+                  BeatRepeat, RevStepper, Delay, Reverb };
+// Speed's eleven choices in cycles a beat (LP / HP / BP Filter, Comb Filter): 2 bars .. 1/64.
+constexpr float speeds[] {0.125f, 0.25f, 0.5f, 1.0f, 1.3333334f, 2.0f, 2.6666667f, 4.0f, 5.3333335f, 8.0f, 16.0f};
+// Beat Repeat's Division and Rev Stepper's Delay Time in beats (the second, shown "1/4t", plays a dotted eighth).
+constexpr float divisions[] {1.0f, 0.75f, 0.5f, 0.375f, 0.25f, 0.1875f, 0.125f, 0.0625f};
+// Delay's Time in beats: 1/1 .. 1/64t.
+constexpr float times[] {4.0f, 2.0f, 1.5f, 1.0f, 0.6666667f, 0.75f, 0.5f, 0.33333334f, 0.375f, 0.25f, 0.16666667f,
+                         0.1875f, 0.125f, 0.083333336f, 0.09375f, 0.0625f, 0.041666668f};
+int choice(float v, int choices) { return std::clamp(int(std::lround(v * float(choices - 1))), 0, choices - 1); }
+float fma(float a, float b, float c) { return std::fma(a, b, c); }
+// A per-frame ramp step toward its target, stopping there.
+void glide(float& cur, float target, float step) {
+    if (cur == target) return;
+    cur += step;
+    if (step >= 0 ? cur > target : cur < target) cur = target;
+}
+// The filters' damping from Resonance (0..1): (1 - 0.75 r^2) / sqrt 2.
+float damping(float v) {
+    float r = (v * 100.0f) * 0.01f;
+    return fma(-(r * r), 0.75f, 1.0f) * 0.70710677f;
+}
+// The stock app's two-step state-variable filter a frame: returns the two half-steps' low, band and high passes.
+struct Svf { float lp1, lp2, bp1, bp2, hp1, hp2; };
+Svf svf2(float x, float g, float r, float& lp, float& bp) {
+    Svf s;
+    s.lp1 = fma(g, bp, lp);
+    s.hp1 = fma(-r, bp, x - s.lp1);
+    s.bp1 = fma(g, s.hp1, bp);
+    s.lp2 = fma(g, s.bp1, s.lp1);
+    s.hp2 = fma(-r, s.bp1, x - s.lp2);
+    s.bp2 = fma(g, s.hp2, s.bp1);
+    lp = s.lp2; bp = s.bp2;
+    return s;
+}
+float denormal(float g) { return (g + 1e-18f) - 1e-18f; }
+unsigned pow2_at_least(double n) { unsigned p = 1; while (p < n) p <<= 1; return p; }
+} // namespace
+
+// Sized for 96 kHz first, so a later prepare() at a lower rate does not allocate.
+PadFxBank::PadFxBank(bool buffers) : buffers(buffers) { set_values(defaults()); prepare(96000); prepare(44100); }
+
+bool PadFxBank::decoded(unsigned fx) {
+    switch (fx) {
+    case Comb: case LpFilter: case HpFilter: case BpFilter: case RingMod: case LoFi: case BeatRepeat: case RevStepper: case Delay:
+        return true;
+    default: return false;
+    }
+}
+
+std::array<std::array<float, 3>, 16> PadFxBank::defaults() {
+    return {{{0.5f, 1.0f, 0.5f}, {0.5f, 0.5f, 0.0f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.4f, 0.5f}, {0.4f, 0.5f, 0.5f},
+             {0.5f, 0.4f, 0.5f}, {0.5f, 0.4f, 0.5f}, {0.5f, 0.4f, 0.5f}, {0.0f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f},
+             {0.0f, 0.5f, 0.5f}, {0.498327762f, 0.5f, 0.5f}, {0.571428597f, 0.0f, 0.5f}, {0.0f, 0.0f, 0.5f},
+             {0.1875f, 0.75f, 0.0f}, {0.25f, 0.75f, 0.5f}}};
+}
+
+void PadFxBank::prepare(float r) {
+    rate = r;
+    frames25 = std::max(1u, unsigned(rate * 25.0f * 0.001f));
+    frames10 = std::max(1u, unsigned(rate * 10.0f * 0.001f));
+    smooth = float(std::exp(double((1.0f / rate) * 10.0f) * -6.283185307179586));
+    phase64 = 0;
+    auto lines = [&](Fx& f, unsigned size) {
+        f.mask = size - 1;
+        for (auto& l : f.line) l.assign(buffers ? size : 0, 0.0f);
+    };
+    for (unsigned n = 0; n < count; ++n) {
+        auto values = fxs[n].value;
+        fxs[n] = Fx {};
+        fxs[n].value = values;
+    }
+    lines(fxs[Comb], pow2_at_least(0.0101 * rate + 2));            // the stock app's 4096 at 44.1 kHz
+    lines(fxs[Delay], pow2_at_least(8.0 * rate));                  // 4 beats at 30 BPM
+    lines(fxs[RevStepper], pow2_at_least(2.0 * rate + 1));         // a beat at 30 BPM
+    lines(fxs[BeatRepeat], pow2_at_least(4.0 * rate));             // a beat at 30 BPM and what plays while it repeats
+    for (unsigned n = 0; n < count; ++n) set_value(n, 0, fxs[n].value[0]);
+    tempo_lengths();
+}
+
+void PadFxBank::set_tempo(float b) {
+    if (b <= 0 || b == bpm) return;
+    bpm = b;
+    tempo_lengths();
+}
+
+// What follows the tempo: the LFOs' steps, Delay's time and the repeats' lengths.
+void PadFxBank::tempo_lengths() {
+    // An LFO's step: Speed's cycles a beat, a step a block (the filters) or a frame (Comb Filter); two a cycle.
+    auto lfo_step = [&](Fx& f, float speed, float per_step) {
+        float s = speeds[choice(speed, 11)] * bpm / 60.0f * per_step * (1.0f / rate);
+        f.lfo.inc = s >= 0.5f ? 1.0f : s + s;
+    };
+    for (unsigned n : {LpFilter, HpFilter, BpFilter}) lfo_step(fxs[n], fxs[n].value[1], 64.0f);
+    lfo_step(fxs[Comb], fxs[Comb].value[0], 1.0f);
+    auto frames = [&](float beats) { return int(beats * rate * 60.0f / bpm); };
+    auto& d = fxs[Delay];
+    d.length = std::min(frames(times[choice(d.value[0], 17)]), int(d.mask));
+    auto& rs = fxs[RevStepper];
+    rs.length = std::clamp(frames(divisions[choice(rs.value[0], 8)]), 1, int(rs.mask));
+    if (rs.state == 0) { rs.left = rs.length; rs.pos = 0; }
+    auto& br = fxs[BeatRepeat];
+    br.length = std::clamp(frames(divisions[choice(br.value[0], 8)]), 1, int(br.mask / 2));
+    br.start = (br.end - unsigned(br.length)) & br.mask;
+}
+
+void PadFxBank::set_value(unsigned fx, unsigned n, float v) {
+    if (fx >= count || n >= 3) return;
+    auto& f = fxs[fx];
+    f.value[n] = v;
+    if (fx == LpFilter || fx == HpFilter || fx == BpFilter) f.res = damping(f.value[0]);
+    if (fx == BeatRepeat) f.res = damping(f.value[2]);
+    tempo_lengths();
+}
+
+void PadFxBank::set_values(const std::array<std::array<float, 3>, 16>& values) {
+    for (unsigned fx = 0; fx < count; ++fx)
+        for (unsigned n = 0; n < 3; ++n) set_value(fx, n, values[fx][n]);
+}
+
+// As the stock app's: the amount glides from its last target over 25 ms; turned on, the effect starts and its mix
+// rises to 1 over 10 ms; let go, the mix falls to 0 over 10 ms (Rev Stepper and Beat Repeat stop at once).
+void PadFxBank::set_amount(unsigned fx, float a) {
+    if (fx >= count || !decoded(fx)) return;
+    auto& f = fxs[fx];
+    a = std::clamp(a, 0.0f, 1.0f);
+    if (a == f.amount.target && (a > 0) == f.on) return;
+    float old = f.amount.target;
+    f.amount = {old, a, (a - old) / float(frames25)};
+    bool on = a > 0;
+    if (on == f.on) return;
+    f.on = on;
+    float m = f.mix.target;
+    f.mix = {m, on ? 1.0f : 0.0f, ((on ? 1.0f : 0.0f) - m) / float(frames10)};
+    if (on) {
+        switch (fx) {
+        case LpFilter: case HpFilter: case BpFilter: f.jump = true; break;
+        case RevStepper: f.state = 0; f.left = f.length; f.pos = 0; break;
+        case BeatRepeat:
+            f.end = f.at;
+            f.start = (f.at - unsigned(f.length)) & f.mask;
+            f.read = f.value[1] >= 0.5f ? f.at : f.start;
+            f.filled = false;
+            f.lp[0] = f.lp[1] = f.bp[0] = f.bp[1] = 0;
+            break;
+        default: break;
+        }
+    }
+}
+
+void PadFxBank::process(float* l, float* r, unsigned frames) {
+    if (!buffers) return;
+    while (frames) {
+        unsigned n = std::min(frames, block - phase64);
+        for (unsigned fx = 0; fx < count; ++fx) {
+            if (!decoded(fx)) continue;
+            auto& f = fxs[fx];
+            bool runs = f.on || (fx != RevStepper && fx != BeatRepeat && f.mix.cur > 0);
+            if (runs) run(fx, l, r, n);
+            else idle(fx, l, r, n);
+        }
+        phase64 = (phase64 + n) % block;
+        l += n; r += n; frames -= n;
+    }
+}
+
+// Not playing: Delay and Beat Repeat keep what comes in (heard from the start when pressed).
+void PadFxBank::idle(unsigned fx, float* l, float* r, unsigned n) {
+    auto& f = fxs[fx];
+    if (fx == Delay)
+        for (unsigned i = 0; i < n; ++i) { f.line[0][f.at] = l[i]; f.line[1][f.at] = r[i]; f.at = (f.at + 1) & f.mask; }
+    if (fx == BeatRepeat) {
+        for (unsigned i = 0; i < n; ++i) { f.line[0][f.at] = l[i]; f.line[1][f.at] = r[i]; f.at = (f.at + 1) & f.mask; }
+        f.filled = false;
+    }
+}
+
+void PadFxBank::run(unsigned fx, float* l, float* r, unsigned n) {
+    auto& f = fxs[fx];
+    // The amount's glide once a block where the stock app reads it once (each frame in Comb Filter and Delay).
+    auto block_glide = [&] {
+        if (f.amount.cur == f.amount.target) return;
+        f.amount.cur = fma(f.amount.step, float(n), f.amount.cur);
+        if (f.amount.step >= 0 ? f.amount.cur > f.amount.target : f.amount.cur < f.amount.target) f.amount.cur = f.amount.target;
+    };
+    switch (fx) {
+    case LoFi: block_glide(); lofi(f, l, r, n); break;
+    case LpFilter: block_glide(); lfo_filter(f, 0, l, r, n); break;
+    case BpFilter: block_glide(); lfo_filter(f, 1, l, r, n); break;
+    case HpFilter: block_glide(); lfo_filter(f, 2, l, r, n); break;
+    case RingMod: ring(f, l, r, n); block_glide(); break;
+    case Comb: comb(f, l, r, n); break;
+    case Delay: delay(f, l, r, n); break;
+    case RevStepper: block_glide(); rev_stepper(f, l, r, n); break;
+    case BeatRepeat: block_glide(); beat_repeat(f, l, r, n); break;
+    default: break;
+    }
+}
+
+// LoFi (PadControlledLoFi): Bitcrush 24 - 22 v bits and Decimator 1 + 31 v frames, both reached by the amount as
+// 1 - (1 - a)^3; the input held every so many frames (read between the last two frames), cut to its bits toward 0.
+void PadFxBank::lofi(Fx& f, float* l, float* r, unsigned n) {
+    float bits = fma(f.value[0], -22.0f, 24.0f), every = fma(f.value[1], 31.0f, 1.0f);
+    float s = 1.0f - f.amount.target, k = fma(-s, s * s, 1.0f);
+    float steps = std::exp2(fma(k, bits - 24.0f, 24.0f)), inv = 1.0f / steps;
+    float hold = fma(k, every - 1.0f, 1.0f);
+    for (unsigned i = 0; i < n; ++i) {
+        glide(f.mix.cur, f.mix.target, f.mix.step);
+        float x[2] {l[i], r[i]};
+        f.phase += 1.0f;
+        if (f.phase >= 0) {
+            float c = 1.0f - f.phase;
+            f.held[0] = fma(f.last[0], c, x[0] * f.phase);
+            f.held[1] = fma(c, f.last[1], x[1] * f.phase);
+            f.phase = 1.0f - hold;
+        }
+        f.last[0] = x[0]; f.last[1] = x[1];
+        float q0 = float(int64_t(steps * f.held[0])), q1 = float(int64_t(steps * f.held[1]));
+        l[i] = fma(fma(q0, inv, -x[0]), f.mix.cur, x[0]);
+        r[i] = fma(fma(q1, inv, -x[1]), f.mix.cur, x[1]);
+    }
+}
+
+// LP / BP / HP Filter (PadControlledLfoFilter): a two-step state-variable filter (the mean of its half-steps' outputs)
+// whose cutoff an LFO at Speed moves once a block: LP 8000 Hz down to 40, BP 40 up to 10000, HP 0 up to 8000, by
+// (amount x (1 - Range / 2 x (1 - lfo)))^2. Coefficient and damping glide to new values at 10 Hz.
+void PadFxBank::lfo_filter(Fx& f, unsigned type, float* l, float* r, unsigned n) {
+    static const float from[] {8000, 40, 0}, to[] {40, 10000, 8000};
+    float range = (f.value[2] * 100.0f) * 0.01f * 0.5f;
+    float lfo = f.lfo.next();
+    float m = fma(range, lfo - 1.0f, 1.0f) * f.amount.target;
+    float sq = m < 0 ? 0 : m > 1 ? 1 : m * m;
+    float w = (1.0f / rate) * fma(to[type] - from[type], sq, from[type]);
+    float target = fma(-w, w, 3.0f) * w;
+    if (f.jump) { f.jump = false; f.g = target; f.damp = f.res; }
+    float* io[2] {l, r};
+    for (unsigned i = 0; i < n; ++i) {
+        f.g = denormal(fma(smooth, f.g - target, target));
+        f.damp = denormal(fma(smooth, f.damp - f.res, f.res));
+        glide(f.mix.cur, f.mix.target, f.mix.step);
+        for (unsigned c = 0; c < 2; ++c) {
+            float x = io[c][i];
+            Svf s = svf2(x, f.g, f.damp, f.lp[c], f.bp[c]);
+            float wet = type == 0 ? fma(s.lp1, 0.5f, s.lp2 * 0.5f) : type == 1 ? fma(s.bp1, 0.5f, s.bp2 * 0.5f)
+                                                                     : fma(s.hp1, 0.5f, s.hp2 * 0.5f);
+            io[c][i] = fma(wet - x, f.mix.cur, x);
+        }
+    }
+}
+
+// Ring Mod (PadControlledRingModulator): the sound times an LFO 0..1 at 10 Hz up to Max Freq (40 + 360 v) by
+// (0.7 amount)^2.
+void PadFxBank::ring(Fx& f, float* l, float* r, unsigned n) {
+    float a = f.amount.target * 0.7f;
+    float sq = a < 0 ? 0 : a > 1 ? 1 : a * a;
+    float hz = fma(fma(f.value[0], 360.0f, 40.0f) - 10.0f, sq, 10.0f) * (1.0f / rate);
+    f.lfo.inc = hz >= 0.5f ? 1.0f : hz + hz;
+    for (unsigned i = 0; i < n; ++i) {
+        float lfo = f.lfo.next();
+        glide(f.mix.cur, f.mix.target, f.mix.step);
+        float gain = fma(f.mix.cur, lfo - 1.0f, 1.0f);
+        l[i] *= gain; r[i] *= gain;
+    }
+}
+
+// Comb Filter (PadControlledCombFilter): a delay of 2.5 to 10 ms an LFO at Speed sweeps, fed back at -0.95 x amount,
+// read between frames; the block then through a soft clip, 4 v (1 - 4/27 v^2) of v = x / 4 within +-1.5.
+void PadFxBank::comb(Fx& f, float* l, float* r, unsigned n) {
+    float* io[2] {l, r};
+    for (unsigned i = 0; i < n; ++i) {
+        glide(f.amount.cur, f.amount.target, f.amount.step);
+        float fb = -(f.amount.cur * 0.95f);
+        float lfo = f.lfo.next();
+        float del = fma(0.01f - 0.0025f, lfo, 0.0025f) * rate;
+        int d = int(del);
+        float frac = del - float(d);
+        glide(f.mix.cur, f.mix.target, f.mix.step);
+        for (unsigned c = 0; c < 2; ++c) {
+            float x = io[c][i];
+            auto& line = f.line[c];
+            line[f.at] = fma(f.out[c], fb, x);
+            float a = line[(f.at - unsigned(d)) & f.mask], b = line[(f.at - unsigned(d) - 1) & f.mask];
+            float y = fma(frac, b - a, a);
+            f.out[c] = y;
+            io[c][i] = fma(y - x, f.mix.cur, x);
+        }
+        f.at = (f.at + 1) & f.mask;
+    }
+    for (unsigned c = 0; c < 2; ++c)
+        for (unsigned i = 0; i < n; ++i) {
+            float v = std::clamp(io[c][i] * 0.25f, -1.5f, 1.5f);
+            io[c][i] = fma(v * -0.14814815f, v * v, v) * 4.0f;
+        }
+}
+
+// Delay (PadControlledDelay): Time in beats, Feedback 0.99 x (2 v - 1); the delayed sound mixed in by amount (and the
+// mix); Normal, X-Feedback (each side fed the other's) or Ping-Pong (the left fed both halved and the right's echo,
+// the right the left's echo).
+void PadFxBank::delay(Fx& f, float* l, float* r, unsigned n) {
+    float fb = (fma(f.value[1], 2.0f, -1.0f)) * 0.99f;
+    int mode = choice(f.value[2], 3);
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned back = (f.at - unsigned(f.length)) & f.mask;
+        float dl = f.line[0][back], dr = f.line[1][back], il = l[i], ir = r[i];
+        glide(f.mix.cur, f.mix.target, f.mix.step);
+        glide(f.amount.cur, f.amount.target, f.amount.step);
+        float g = f.amount.cur * f.mix.cur;
+        l[i] = fma(dl - il, g, il);
+        r[i] = fma(dr - ir, g, ir);
+        switch (mode) {
+        case 1: f.line[0][f.at] = fma(fb, dr, il); f.line[1][f.at] = fma(fb, dl, ir); break;
+        case 2: f.line[0][f.at] = fma(il + ir, 0.5f, fb * dr); f.line[1][f.at] = dl; break;
+        default: f.line[0][f.at] = fma(fb, dl, il); f.line[1][f.at] = fma(fb, dr, ir); break;
+        }
+        f.at = (f.at + 1) & f.mask;
+    }
+}
+
+// Rev Stepper (PadControlledRevStepper): a slice of Delay Time let through as it comes and kept, then played
+// backwards, forwards, ... Repeats (2..8) times in all, then the next slice; no fades, no amount.
+void PadFxBank::rev_stepper(Fx& f, float* l, float* r, unsigned n) {
+    int repeats = 2 + int(std::lround(f.value[1] * 6.0f));
+    for (unsigned i = 0; i < n; ++i) {
+        if (f.state == 0) { f.line[0][unsigned(f.pos)] = l[i]; f.line[1][unsigned(f.pos)] = r[i]; ++f.pos; }
+        else if (f.state == 2) { --f.pos; l[i] = f.line[0][unsigned(f.pos)]; r[i] = f.line[1][unsigned(f.pos)]; }
+        else { l[i] = f.line[0][unsigned(f.pos)]; r[i] = f.line[1][unsigned(f.pos)]; ++f.pos; }
+        if (--f.left <= 0) {
+            f.left = f.length;
+            if (f.state == 0) { f.state = 2; f.turns = 0; }
+            else if (++f.turns >= repeats) { f.state = 0; f.pos = 0; }
+            else f.state = f.state == 2 ? 1 : 2;
+        }
+    }
+}
+
+// Beat Repeat (PadControlledBeatRepeat): what came in during the Division before the press, again and again
+// (backwards with Reverse) in place of the sound, through a two-step low pass at 10000 - 9960 amount^2 Hz with
+// Resonance (the coefficient gliding at 10 Hz); let go, the sound at once. What comes in meanwhile is kept.
+void PadFxBank::beat_repeat(Fx& f, float* l, float* r, unsigned n) {
+    for (unsigned i = 0; i < n && !f.filled; ++i) { // keep what comes in, short of the slice
+        f.line[0][f.at] = l[i]; f.line[1][f.at] = r[i];
+        f.at = (f.at + 1) & f.mask;
+        if (f.at == f.start) f.filled = true;
+    }
+    bool reverse = f.value[1] >= 0.5f;
+    for (unsigned i = 0; i < n; ++i) {
+        l[i] = f.line[0][f.read]; r[i] = f.line[1][f.read];
+        if (reverse) { f.read = (f.read - 1) & f.mask; if (f.read == f.start) f.read = f.end; }
+        else { f.read = (f.read + 1) & f.mask; if (f.read == f.end) f.read = f.start; }
+    }
+    float a = f.amount.target;
+    float w = fma(a * a, -9960.0f, 10000.0f) * (1.0f / rate);
+    float target = fma(-w, w, 3.0f) * w;
+    float* io[2] {l, r};
+    for (unsigned i = 0; i < n; ++i) {
+        f.g = denormal(fma(smooth, f.g - target, target));
+        for (unsigned c = 0; c < 2; ++c) {
+            Svf s = svf2(io[c][i], f.g, f.res, f.lp[c], f.bp[c]);
+            io[c][i] = fma(s.lp1, 0.5f, s.lp2 * 0.5f);
+        }
+    }
+}
+
+} // namespace melodee::stock

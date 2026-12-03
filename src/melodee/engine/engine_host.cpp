@@ -183,6 +183,17 @@ void EngineHost::use_stock_comp() {
     stock_comp_apply();
 }
 
+void EngineHost::use_stock_pad_fx() {
+    if (stock_pad) return;
+    stock_pad = std::make_unique<stock::PadFxBank>();
+    stock_pad_rate = dsp::sample_rate();
+    stock_pad->prepare(stock_pad_rate);
+}
+
+void EngineHost::stock_pad_apply(const Project::StockPadFx& values) {
+    if (stock_pad) stock_pad->set_values(values.on ? values.values : stock::PadFxBank::defaults());
+}
+
 // The project's values into the stock app's Compressor; a project without one (or its insert off) as bypassed.
 void EngineHost::stock_comp_apply() {
     if (!stock_comp) return;
@@ -275,6 +286,7 @@ void EngineHost::load_state(const Project& project, bool keep_loops) {
     if (stock_pads) stock_knob_setup();
     stock_comp_values = project.stock_comp;
     stock_comp_apply();
+    stock_pad_apply(project.stock_pad_fx);
     song = project.song;
     global_tempo = project.tempo; swing = project.swing;
     seq_tempo = project.seq_tempo; pattern_tempo = project.pattern_tempo;
@@ -908,6 +920,13 @@ void EngineHost::apply(const Command& c) {
         break; // another source starts the ring again (its key)
     }
     case Type::RecallMix: recall_mix.store(c.value != 0, std::memory_order_relaxed); break;
+    case Type::StockPadFxValue:
+        if (stock_pad && c.index < 16 && c.pattern < 3) {
+            float v;
+            std::memcpy(&v, &c.position, sizeof v);
+            if (v >= 0 && v <= 1) stock_pad->set_value(c.index, c.pattern, v);
+        }
+        break;
     case Type::RecordAutoEnd: auto_quiet = c.position; auto_silence_db = float(c.value); break;
     case Type::RecordGain: record_gain = std::pow(10.0f, std::clamp<int>(c.value, -24, 24) / 20.0f); break;
     case Type::RecordNow: take.start_now(); break;
@@ -3117,7 +3136,17 @@ void EngineHost::start_live(unsigned s, const PendingPunch& p) {
 // crossfade into what came before its slice, and the tape kinds read behind their start.
 void EngineHost::run_live(uint8_t target, float* left, float* right, unsigned frames) {
     for (auto& k : kept) if (k.target == target) k.punch.process(left, right, frames); // pad-fx C: the pattern's, first
-    for (auto& l : live) if (l.target == target) l.punch.process(left, right, frames);
+    for (auto& l : live) if (l.target == target && !stock_pad_kind(l.punch.kind_now())) l.punch.process(left, right, frames);
+    if (stock_pad && target == 255) { // use_stock_pad_fx(): the stock app's, each at its slot's depth while held
+        if (dsp::sample_rate() != stock_pad_rate) { stock_pad_rate = dsp::sample_rate(); stock_pad->prepare(stock_pad_rate); }
+        stock_pad->set_tempo(float(tempo) / 10.0f);
+        std::array<float, stock::PadFxBank::count> amount {};
+        for (auto& l : live)
+            if (l.target == 255 && l.punch.on() && stock_pad_kind(l.punch.kind_now()))
+                amount[unsigned(l.punch.kind_now()) - punch_mpc_first] = l.punch.depth_now();
+        for (unsigned fx = 0; fx < stock::PadFxBank::count; ++fx) stock_pad->set_amount(fx, amount[fx]);
+        stock_pad->process(left, right, frames);
+    }
 }
 
 void EngineHost::start_flex() {
