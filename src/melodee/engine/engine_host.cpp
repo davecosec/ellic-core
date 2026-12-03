@@ -275,6 +275,7 @@ void EngineHost::stock_knob_run(unsigned frames) {
         if (fed || stock_knob_air->ringing()) stock_knob_tail = uint32_t(10.0f * stock_knob_rate);
         if (stock_knob_tail) {
             stock_knob_air->tempo(double(tempo) / 10.0);
+            if (stock_knob_playing) stock_knob_air->position(double(stock_knob_tick) / double(ticks_per_quarter));
             stock_knob_air->process(io.l, io.r, frames);
             stock_knob_tail = stock_knob_tail > frames ? stock_knob_tail - frames : 0;
         }
@@ -3678,6 +3679,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
 #endif
     }
     blocks_seen.fetch_add(1, std::memory_order_relaxed);
+    stock_knob_playing = running; stock_knob_tick = tick_now; // the playhead at the block's start (the Knob FX insert's)
     if (stock_pads && stock_knob_rate != dsp::sample_rate()) stock_knob_setup(); // a new rate (its tables made in use_stock_pads())
     // Whether a monitor wanted USB-C in this block (direct monitoring plays it then), however the block ends.
     usb_wanted = false; usb_want_l = usb_want_r = 0;

@@ -12653,6 +12653,30 @@ void stock_knob_air() {
         for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
         CHECK(KnobAir::decoded(14) && l2 == l && r2 == r);
     }
+    { // Pumper at Depth 0.76, Attack 0.13, Hold 0.63, Release 0.88, Shape 0.5, Speed 0.25 (a beat) on a constant, the
+      // transport at 120 BPM from 0 (Air::H3M::Pumper run on the Mac with the position in its settings each 64 frames):
+      // its count first runs out at 22050 frames, a beat in, and it pumps there; KnobAir in pieces of 100 frames, given
+      // the position at each, plays the same
+        const double bpf = 120.0 / 60.0 / 44100.0;
+        auto level = [](std::vector<float>& l, std::vector<float>& r) { l.assign(48000, 0.5f); r.assign(48000, -0.25f); };
+        stock::Pumper p; p.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.76f}, {1, 0.13f}, {2, 0.63f}, {3, 0.88f}, {4, 0.5f}, {5, 0.5f}, {6, 0.25f}}) p.set(n, v);
+        level(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) p.process(&l[i], &r[i], 64, double(i) * bpf, 0);
+        CHECK(l[22050] == 0.5f && l[22051] == 0.4964984059333801f && r[22100] == -0.17665784060955048f &&
+              l[23000] == 0.03346509113907814f && l[40000] == 0.3889410197734833f && l[44101] == 0.4564656913280487f &&
+              r[44200] == -0.1208597794175148f && l[47000] == 0.033467311412096024f);
+        KnobAir a;
+        const float v[7] {0.76f, 0.13f, 0.63f, 0.88f, 0.5f, 0.5f, 0.25f};
+        a.start(13, v, 7);
+        std::vector<float> l2, r2;
+        level(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) {
+            a.position(double(i) * bpf);
+            a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        }
+        CHECK(KnobAir::decoded(13) && l2 == l && r2 == r);
+    }
     for (unsigned fx : {15u, 17u, 19u, 21u, 22u}) {
         const float phaser[7] {0.25f, 0.5f, 0.63f, 0.5f, 0.0f, 0.13f, 0.76f}, flanger[5] {0.25f, 0.5f, 0.13f, 0.5f, 0.76f};
         const float* values = fx == 22 ? flanger : phaser;

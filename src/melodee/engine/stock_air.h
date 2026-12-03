@@ -144,6 +144,30 @@ struct Transient {
     void process(float* l, float* r, unsigned n, bool start);
 };
 
+// AIR Pumper (Air::H3M::Pumper). Parameters: Depth, AttackTime, HoldTime, ReleaseTime, ReleaseShape, Shift (Trigger
+// Offset), Speed. A gain that drops to (1 - Depth)^2 (Attack), holds, and comes back up on a curve (Release, Release
+// Shape), started on the host's beat grid: every 1 / Speed beats of the transport's position (Speed 0.25 .. 12 a
+// beat), Shift's -100 .. 100 ms later. The host gives the transport's position in beats.
+struct Pumper {
+    float rate = 44100, fpb = 22050; // frames a beat
+    double bpm = 120, bpf = 120.0 / 60.0 / 44100.0;
+    float value[7] {0.8f, 0.05f, 0.1f, 0.6f, 0.1f, 0.5f, 0.3f};
+    int state = 3;
+    int32_t elapsed = 10000000; // frames since the last pump
+    int64_t count = 22050;      // frames to the next look at the beat grid
+    float phase = 1, gain = 1, span = 1, base = 0, depth = 0, inc[4] {}, shape = 1, speed = 1, shift = 0;
+    float least = 1, from = 0, to = 0, t = 0; // the attack's lowest; the release's step: from, to, the way between
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void tempo(double bpm);
+    void jump(double pos); // the host's position moved (or the transport started): the grid read again
+    // `pos`: the position at the start of the stock app's 64-frame call these frames are in, `first` their place in it.
+    void process(float* l, float* r, unsigned n, double pos, unsigned first);
+
+private:
+    int64_t until(double pos, unsigned i) const;
+};
+
 // AIR Soft Clipper (Air::H3M::SoftClipper). Parameters: Drive, Curve (Shape), PostGain, Mix, OutLevel, ADAA,
 // StereoLink, ReleaseMode, ReleaseTime, TruePeakLim. Each side x Drive through a tanh, sine or two-segment curve (as a
 // gain f(x) / x), then a peak limiter at 1 (an intersample estimate with True Peak). ADAA (anti-aliasing) is not made:
@@ -363,6 +387,10 @@ public:
     KnobAir(); // sized for 96 kHz: no allocation after
     void prepare(float rate);
     void tempo(double bpm); // the host's tempo (tempo-synced effects)
+    // The transport's position in beats at the next frame while it plays (the stock app's AirEffect host gives its
+    // playhead each block); otherwise the insert's own count goes on at the tempo. A move of more than 0.01 beats from
+    // that count reads the beat grid again (Pumper).
+    void position(double beats);
     // The effect and its values (count of them): the part set to them and its state cleared.
     void start(unsigned fx, const float* values, unsigned count);
     void set(unsigned n, float v);
@@ -374,7 +402,7 @@ public:
 private:
     unsigned fx = ~0u, phase64 = 0;
     float rate = 44100;
-    double bpm_ = 120;
+    double bpm_ = 120, pos_ = 0; // pos_: the beats at the next frame
     bool ringing_ = false;
     VintageFlanger flanger;
     VintagePhaser phaser;
@@ -383,6 +411,7 @@ private:
     MultiChorus chorus;
     NoiseGate gate;
     Transient transient;
+    Pumper pumper;
     SoftClipper clipper;
     SaturationFilter bp;
     FinalDelay delay;

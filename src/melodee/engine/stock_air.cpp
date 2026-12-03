@@ -669,6 +669,111 @@ void Transient::process(float* l, float* r, unsigned n, bool start) {
     }
 }
 
+// Pumper (Air::H3M::Pumper, ctor 0x4123570, setParameter 0x41238f0, prepare 0x4123ae0, process 0x41230a0, the host's
+// position change 0x4123450 in the stock app). Depth: the gain falls to (1 - v)^2; Attack 10 / ((v + 0.01) rate) of
+// the way a frame, the gain from where it was down on 0.01^way; Hold 2 / ((v^2 + 0.001) rate) a frame at 1 % of the
+// way back; Release 1 / ((v^2 + 0.01) rate) a frame, up on exp(-4.6 (1 - way)^shape) (Release Shape 100^v), worked out
+// 20 frames ahead and stepped between. When its count runs out the part reads the position (beats, at the call's start
+// plus the frames since at the tempo) and counts to the next multiple of 1 / Speed beats (Speed 0.25, 0.5, 0.75, 1,
+// 1.5, 2, 3, 4, 6, 8 or 12 a beat) plus Shift's 100 (2 v - 1)|2 v - 1| ms; a pump starts there when more than 0.1 /
+// Speed beats passed since the last. The part starts counting 22050 frames (its ctor's) and as after a pump long ago.
+void Pumper::prepare(float r) {
+    rate = r;
+    tempo(bpm);
+    state = 3; phase = 1; elapsed = 10000000; count = 22050;
+    least = 1; from = to = t = 0;
+    for (unsigned n = 0; n < 7; ++n) set(n, value[n]);
+    gain = 1;
+    base = depth;
+    span = 1.0f - depth;
+}
+
+void Pumper::tempo(double b) {
+    bpm = b;
+    fpb = float(double(rate) * 60.0 / b);
+    bpf = b / 60.0 / double(rate);
+}
+
+void Pumper::set(unsigned n, float v) {
+    if (n >= 7) return;
+    value[n] = v;
+    switch (n) {
+    case 0: depth = (1.0f - v) * (1.0f - v); break;
+    case 1: inc[0] = 10.0f / ((v + 0.01f) * rate); break;
+    case 2: inc[1] = 2.0f / (fma(v, v, 0.001f) * rate); break;
+    case 3: inc[2] = 1.0f / (fma(v, v, 0.01f) * rate); break;
+    case 4: shape = expf_(v * 4.6051702f); break;
+    case 5: { const float x = 2.0f * v - 1.0f; shift = (x * std::fabs(x)) * 100.0f; break; }
+    default: {
+        static constexpr float speeds[11] {0.25f, 0.5f, 0.75f, 1, 1.5f, 2, 3, 4, 6, 8, 12};
+        speed = speeds[choice(v, 10)];
+        break;
+    }
+    }
+}
+
+int64_t Pumper::until(double pos, unsigned i) const {
+    float p = float(pos) + float(double(i) * bpf);
+    while (p < 0.0f) p += 4.0f; // the bar's beats
+    float beats = 0;
+    if (p >= 1e-6f) { const float per = 1.0f / speed; beats = per - std::fmod(p, per); }
+    const int64_t c = int64_t((shift * rate) * 0.001f) + int64_t(beats * fpb);
+    return c > 0 ? c : 1;
+}
+
+void Pumper::jump(double pos) {
+    elapsed = 1000000;
+    count = until(pos, 0);
+}
+
+void Pumper::process(float* l, float* r, unsigned n, double pos, unsigned first) {
+    constexpr float down = -0x1.af8e82p-4f * 0x1.5dab66p+5f, up = -0x1.af8e8ap-4f;
+    for (unsigned i = 0; i < n; ++i) {
+        bool pump = false;
+        if (count == 0) {
+            count = until(pos, first + i);
+            pump = double(elapsed) * bpf > double(0.1f / speed);
+        }
+        float s13 = 1, g = span;
+        if (pump) { // from the gain now down to Depth's
+            state = 0; elapsed = 0; base = depth; phase = 0;
+            span = base <= gain ? gain - base : 0.0f;
+            s13 = std::fmin(expf_(down * phase), least);
+            g = span * s13;
+        } else if (state == 0) {
+            s13 = std::fmin(expf_(down * phase), least);
+            g = span * s13;
+        } else if (state == 1) {
+            s13 = 0x1.47ae14p-7f;
+            g = span * s13;
+        } else if (state == 2) {
+            s13 = to;
+            if (t < 1.0f) {
+                s13 = fma(t, to, (1.0f - t) * from);
+                t = t + 0.05f;
+            } else {
+                from = to;
+                float x = fma(inc[2], 20.0f, phase);
+                x = x <= 1.0f ? 1.0f - x : 0.0f;
+                to = expf_((float(std::pow(double(x), double(shape))) * 0x1.5dab66p+5f) * up);
+                t = 0.05f;
+            }
+            g = span * s13;
+        }
+        g = g + base;
+        least = s13;
+        gain = g;
+        l[i] = l[i] * g;
+        r[i] = g * r[i];
+        if (phase < 1.0f) phase = (state < 3 ? inc[state] : 0.0f) + phase;
+        else if (state == 0) { state = 1; phase = 0; span = 1.0f - gain; }
+        else if (state == 1) { state = 2; phase = 0; from = to = 0x1.47adfcp-7f; t = 1; span = 1.0f - base; }
+        else { state = 3; phase = 0; span = 1.0f - base; }
+        --count;
+        ++elapsed;
+    }
+}
+
 // Soft Clipper (Air::H3M::SoftClipper, ctor 0x4126c90, setParameter 0x4127f20, prepare 0x4128150, process 0x41279e0,
 // its curve 0x41274d0 in the stock app). Drive 1 x 10000^v % (x 0.01), Curve tanh(2 |x|) / |x|, sin(pi x / 2) / x or
 // (2 - |x|) |x| / x within +-1 (1 / |x| past it) with the knee 0.5, 2 / pi or 1 (1 / knee at 0), Post Level v^2, Mix
@@ -2182,11 +2287,11 @@ void MultiChorus::process(float* l, float* r, unsigned n, bool start) {
 }
 
 namespace {
-enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobTransient = 14, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobPumper = 13, KnobTransient = 14, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
 bool is_reverb(unsigned fx) { return fx == KnobReverbSmall || fx == KnobReverbMedium || fx == KnobReverbLarge; }
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobTransient || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobPumper || fx == KnobTransient || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
 
 // The lines are made and written once here at 96 kHz, so that picking an effect on the audio thread later only clears
 // memory already in use (a first write of new pages there took longer than a block).
@@ -2205,6 +2310,7 @@ void KnobAir::prepare(float r) {
     chorus.prepare(r);
     gate.prepare(r);
     transient.prepare(r);
+    pumper.prepare(r);
     clipper.prepare(r);
     bp.prepare(r);
     if (fx == KnobDelay) delay.prepare(r); // their lines only for the effect in use
@@ -2219,6 +2325,12 @@ void KnobAir::tempo(double bpm) {
     bpm_ = bpm;
     delay.tempo(bpm);
     diff.tempo(bpm);
+    pumper.tempo(bpm);
+}
+
+void KnobAir::position(double beats) {
+    if (std::fabs(beats - pos_) > 0.01 && fx == KnobPumper) pumper.jump(beats);
+    pos_ = beats;
 }
 
 void KnobAir::start(unsigned f, const float* values, unsigned count) {
@@ -2241,6 +2353,10 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobNoiseGate) {
         for (unsigned n = 0; n < 7 && n < count; ++n) gate.value[n] = values[n];
         gate.prepare(rate);
+    } else if (fx == KnobPumper) {
+        for (unsigned n = 0; n < 7 && n < count; ++n) pumper.value[n] = values[n];
+        pumper.bpm = bpm_;
+        pumper.prepare(rate);
     } else if (fx == KnobTransient) {
         for (unsigned n = 0; n < 5 && n < count; ++n) transient.value[n] = values[n];
         transient.prepare(rate);
@@ -2276,6 +2392,7 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobMultiChorus) chorus.set(n, v);
     else if (fx == KnobNoiseGate) gate.set(n, v);
     else if (fx == KnobTransient) { if (n < 5) transient.set(n, v); }
+    else if (fx == KnobPumper) pumper.set(n, v);
     else if (fx == KnobSoftClipper) clipper.set(n, v);
     else if (fx == KnobBPFilter) bp.set(n, v);
     else if (fx == KnobDelay) delay.set(n, v);
@@ -2286,6 +2403,8 @@ void KnobAir::set(unsigned n, float v) {
 
 void KnobAir::process(float* l, float* r, unsigned n) {
     ringing_ = false;
+    const double pos = pos_; // the beats at the first frame here
+    pos_ += double(n) * (bpm_ / 60.0 / double(rate));
     if (fx == ~0u) return;
     unsigned at = 0;
     while (at < n) {
@@ -2297,6 +2416,7 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobEnsemble) ensemble.process(l + at, r + at, m, start);
         else if (fx == KnobMultiChorus) chorus.process(l + at, r + at, m, start);
         else if (fx == KnobTransient) transient.process(l + at, r + at, m, start);
+        else if (fx == KnobPumper) pumper.process(l + at, r + at, m, pos + (double(at) - double(phase64)) * pumper.bpf, phase64);
         else if (fx == KnobSoftClipper) clipper.process(l + at, r + at, m, start);
         else if (fx == KnobBPFilter) bp.process(l + at, r + at, m, start);
         else if (fx == KnobDelay) delay.process(l + at, r + at, m, start, end);

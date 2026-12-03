@@ -1063,6 +1063,8 @@ private:
     uint32_t stock_knob_tail = 0;           // frames the AIR effect still runs after its pads went quiet
     int stock_knob_home = -1;               // the track its result joins this block (-1: no kit track)
     void stock_knob_run(unsigned frames);   // the kits' pads summed and through it, before the tracks' chains
+    uint32_t stock_knob_tick = 0;           // the playhead's tick at the block's start, while playing (Pumper)
+    bool stock_knob_playing = false;
     uint16_t stock_knob_low = 0;            // a value's low 16 bits, until its high ones come
     void stock_knob_setup();                // its filters started (states cleared) and its effects set
     void stock_knob_apply();                // its values: the filters aim there, the effects take them
