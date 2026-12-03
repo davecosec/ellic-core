@@ -4470,6 +4470,9 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         for (unsigned n = 0; n < 2 * StemRing::stem_count; ++n)
             for (unsigned f = 0; f < frames; ++f) live_stems[size_t(n) * block + f] *= park_gain.at(f);
     float peak = 0, out_l = meter_from(out_levels[0]), out_r = meter_from(out_levels[1]);
+    // The converter's clamp: 0.999; the stock app's output (use_stock_output()) goes to full scale, the largest float
+    // under 1 (x 2^31 still fits an int32).
+    const float top = stock_output ? 0x1.fffffep-1f : 0.999f;
     for (unsigned f = 0; f < frames; ++f) {
         if (click_wait) --click_wait;
         else if (stock_click) { // the stock app's: a millisecond's pulse, 0.6 off the bar's first beat, its level as Volume's dB (40 log10 v + 6)
@@ -4491,13 +4494,13 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         float left = master_l[f] * v, right = master_r[f] * v;
         if (!stock_output) { left = dsp::master_clip(left); right = dsp::master_clip(right); }
         peak = std::max(peak, std::max(std::fabs(left), std::fabs(right)));
-        out[2 * f] = int32_t(std::clamp(left, -0.999f, 0.999f) * 2147483647.0f);
-        out[2 * f + 1] = int32_t(std::clamp(right, -0.999f, 0.999f) * 2147483647.0f);
+        out[2 * f] = int32_t(std::clamp(left, -top, top) * 2147483647.0f);
+        out[2 * f + 1] = int32_t(std::clamp(right, -top, top) * 2147483647.0f);
         if (fixed) { // USB-C at full main volume: the knob left out, a Park's fade kept
             float fl = master_l[f] * park, fr = master_r[f] * park;
             if (!stock_output) { fl = dsp::master_clip(fl); fr = dsp::master_clip(fr); }
-            fixed[2 * f] = int32_t(std::clamp(fl, -0.999f, 0.999f) * 2147483647.0f);
-            fixed[2 * f + 1] = int32_t(std::clamp(fr, -0.999f, 0.999f) * 2147483647.0f);
+            fixed[2 * f] = int32_t(std::clamp(fl, -top, top) * 2147483647.0f);
+            fixed[2 * f + 1] = int32_t(std::clamp(fr, -top, top) * 2147483647.0f);
         }
     }
     output_peak.store(peak, std::memory_order_relaxed);

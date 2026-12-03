@@ -317,7 +317,8 @@ public:
     // in place of on until the mix falls silent. Set once, before playing.
     void use_stock_song_tail(uint32_t frames) { stock_song_tail = frames; }
     // The master straight to the converter as the stock app's (sample-purist's Purist): no soft knee from -1 dBFS
-    // (dsp::master_clip), only the converter's clamp. Set once, before playing.
+    // (dsp::master_clip), only the converter's clamp, at full scale (the stock app's takes reach it). Set once,
+    // before playing.
     void use_stock_output() { stock_output = true; }
     // A kit's pads as the stock MPC Sample app plays them (engine/stock_pad.h, SamplerEngine::set_stock()), and the
     // stock app's Knob FX insert (Project::stock_knob), one for the project, on the kits' pads routed to it. For
