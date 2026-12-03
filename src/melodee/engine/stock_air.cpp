@@ -774,6 +774,100 @@ void Pumper::process(float* l, float* r, unsigned n, double pos, unsigned first)
     }
 }
 
+// Limiter (Air::H3M::Maximizer, ctor 0x40fd5c0, setParameter 0x40fd790, prepare 0x40fdf80, process 0x40fcb00 in the
+// stock app; AirLimiter's ctor sends it 'limt' (0x40fda00): the limiter mode, Gain's type -12 .. 36 dB and Ceiling's
+// -24 .. 0 dB). Gain 10^(G / 20); Ceiling 10^((C - 0.1) / 20); Release 1 - exp(-exp(4.5 (1 - v)) / rate) a frame;
+// LookAhead under 0.1 reads 8 frames back and holds the peak over the call (its other values not made); Knee off;
+// LF Mono under 0.01 splits the side at 1 Hz (two one-poles; its other values not made). Gain and Ceiling glide by
+// 32 / rate of the way a frame, set once a call. The read place moves to the write place's 8 frames back every 1000
+// frames, crossfaded by 0.001 a frame. The meters, the RMS windows and the input-silent sleep are not made.
+void Maximizer::reserve(float rate) {
+    const std::size_t n = std::size_t(int(rate * 0x1.6872b0p-6f) + 64);
+    if (bl.size() < n) { bl.assign(n, 0.0f); br.assign(n, 0.0f); }
+}
+
+void Maximizer::prepare(float rate) {
+    inv = 1.0f / rate;
+    k = inv * 32.0f;
+    reserve(rate);
+    size = int(rate * 0x1.6872b0p-6f) + 64; // the stock app's 64-frame calls
+    std::fill(bl.begin(), bl.begin() + size, 0.0f);
+    std::fill(br.begin(), br.begin() + size, 0.0f);
+    w = 0;
+    cur = 1;
+    fade = 0;
+    lp[0] = lp[1] = 0;
+    fall = 1.0f - expf_(inv * -0x1.15f10ap+12f);
+    for (unsigned n = 0; n < 6; ++n) set(n, value[n]);
+    rel = release;
+    gain = gain_to;
+    ceil = ceil_to;
+    from = to = ahead;
+}
+
+void Maximizer::set(unsigned n, float v) {
+    if (n >= 6) return;
+    value[n] = v;
+    switch (n) {
+    case 0: gain_to = expf_(fma(48.0f, v, -12.0f) * 0.05f * 0x1.26bb1cp+1f); break;
+    case 1: ceil_to = expf_((fma(24.0f, v, -24.0f) - 0.1f) * 0.05f * 0x1.26bb1cp+1f); break;
+    case 3: release = 1.0f - expf_(-(inv * expf_((1.0f - v) * 4.5f))); break;
+    case 5: lf = one_pole(1.0f * inv); break;
+    default: break; // LookAhead and Knee: as at 0
+    }
+}
+
+void Maximizer::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        gain_step = (gain_to - gain) * k;
+        if (std::fabs(gain_step) < 0x1.0c6f7ap-20f) { gain_step = 0; gain = gain_to; }
+        ceil_step = (ceil_to - ceil) * k;
+        if (std::fabs(ceil_step) < 0x1.0c6f7ap-20f) { ceil_step = 0; ceil = ceil_to; }
+    }
+    constexpr float tiny = 0x1.5798eep-27f;
+    for (unsigned i = 0; i < n; ++i) {
+        gain += gain_step;
+        const float a = gain * l[i], b = gain * r[i];
+        const float sum = a + b, side = a - b;
+        lp[0] = fma(lf, (tiny - lp[0]) + side, lp[0]);
+        const float low = lp[0] + lp[1];
+        const float rr = fma(b, 2.0f, low), d = side - low;
+        lp[1] = fma(lf, d, lp[1]);
+        bl[std::size_t(w)] = (sum + d) * 0.5f;
+        br[std::size_t(w)] = rr * 0.5f;
+        if (--w < 0) w += size;
+    }
+    float hold = 0;
+    for (unsigned i = n; i-- > 0;) {
+        if (++w == size) w = 0;
+        hold = fma(fall, tiny - hold, hold);
+        hold = std::fmax(std::fmax(std::fabs(br[std::size_t(w)]), std::fabs(bl[std::size_t(w)])), hold);
+        env[i] = hold;
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        if (--w < 0) w += size;
+        const float e = env[i];
+        const float t = e > 1.0f ? 1.0f / e : 1.0f;
+        if (cur > t) { rel = release; cur = t; }
+        else cur = fma(rel, t - cur, cur);
+        ceil += ceil_step;
+        const float g = ceil * cur;
+        const float l0 = bl[std::size_t(from)], r0 = br[std::size_t(from)];
+        l[i] = fma(bl[std::size_t(to)] - l0, fade, l0) * g;
+        r[i] = fma(fade, br[std::size_t(to)] - r0, r0) * g;
+        if (--to < 0) to += size;
+        if (--from < 0) from += size;
+        const float f = fade;
+        fade = f + 0x1.0624dep-10f;
+        if (!(f < 0x1.ff7ceep-1f)) {
+            from = to;
+            to = w + ahead;
+            if (to >= size) to -= size;
+            fade = f - 0x1.ff7ceep-1f;
+        }
+    }
+}
+
 // Soft Clipper (Air::H3M::SoftClipper, ctor 0x4126c90, setParameter 0x4127f20, prepare 0x4128150, process 0x41279e0,
 // its curve 0x41274d0 in the stock app). Drive 1 x 10000^v % (x 0.01), Curve tanh(2 |x|) / |x|, sin(pi x / 2) / x or
 // (2 - |x|) |x| / x within +-1 (1 / |x| past it) with the knee 0.5, 2 / pi or 1 (1 / knee at 0), Post Level v^2, Mix
@@ -2287,16 +2381,16 @@ void MultiChorus::process(float* l, float* r, unsigned n, bool start) {
 }
 
 namespace {
-enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobPumper = 13, KnobTransient = 14, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobLimiter = 12, KnobPumper = 13, KnobTransient = 14, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
 bool is_reverb(unsigned fx) { return fx == KnobReverbSmall || fx == KnobReverbMedium || fx == KnobReverbLarge; }
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobPumper || fx == KnobTransient || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobLimiter || fx == KnobPumper || fx == KnobTransient || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
 
 // The lines are made and written once here at 96 kHz, so that picking an effect on the audio thread later only clears
 // memory already in use (a first write of new pages there took longer than a block).
 KnobAir::KnobAir() {
-    delay.reserve(96000); spring.reserve(96000); diff.reserve(96000); reverb.reserve(96000); chorus.reserve(96000);
+    limiter.reserve(96000); delay.reserve(96000); spring.reserve(96000); diff.reserve(96000); reverb.reserve(96000); chorus.reserve(96000);
     delay.prepare(96000); spring.prepare(96000); diff.prepare(96000); reverb.prepare(96000);
     prepare(96000); prepare(44100);
 }
@@ -2313,6 +2407,7 @@ void KnobAir::prepare(float r) {
     pumper.prepare(r);
     clipper.prepare(r);
     bp.prepare(r);
+    limiter.prepare(r);
     if (fx == KnobDelay) delay.prepare(r); // their lines only for the effect in use
     if (fx == KnobSpring) spring.prepare(r);
     if (fx == KnobDiffDelay) diff.prepare(r);
@@ -2366,6 +2461,9 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobBPFilter) {
         for (unsigned n = 0; n < 7 && n < count; ++n) bp.value[n] = values[n];
         bp.prepare(rate);
+    } else if (fx == KnobLimiter) {
+        for (unsigned n = 0; n < 6 && n < count; ++n) limiter.value[n] = values[n];
+        limiter.prepare(rate);
     } else if (fx == KnobDelay) {
         for (unsigned n = 0; n < 10 && n < count; ++n) delay.value[n] = values[n];
         delay.bpm = bpm_;
@@ -2395,6 +2493,7 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobPumper) pumper.set(n, v);
     else if (fx == KnobSoftClipper) clipper.set(n, v);
     else if (fx == KnobBPFilter) bp.set(n, v);
+    else if (fx == KnobLimiter) limiter.set(n, v);
     else if (fx == KnobDelay) delay.set(n, v);
     else if (fx == KnobSpring) spring.set(n, v);
     else if (fx == KnobDiffDelay) diff.set(n, v);
@@ -2419,6 +2518,7 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobPumper) pumper.process(l + at, r + at, m, pos + (double(at) - double(phase64)) * pumper.bpf, phase64);
         else if (fx == KnobSoftClipper) clipper.process(l + at, r + at, m, start);
         else if (fx == KnobBPFilter) bp.process(l + at, r + at, m, start);
+        else if (fx == KnobLimiter) limiter.process(l + at, r + at, m, start);
         else if (fx == KnobDelay) delay.process(l + at, r + at, m, start, end);
         else if (fx == KnobSpring) spring.process(l + at, r + at, m, start);
         else if (fx == KnobDiffDelay) diff.process(l + at, r + at, m, start);

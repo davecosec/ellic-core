@@ -168,6 +168,26 @@ private:
     int64_t until(double pos, unsigned i) const;
 };
 
+// AIR Limiter (Air::H3M::Maximizer in its limiter mode, as the stock app's AirLimiter makes it). Parameters: Gain,
+// Ceiling, LookAhead, Release, Knee, LF Mono. The input x Gain (-12 .. 36 dB), its side's lows under 1 Hz moved to the
+// mid (LF Mono off), into a ring of 22 ms and a call. Each call, from its last frame back, the larger side's peak held
+// with a fall of 1 - exp(-4447 / rate) a frame; the gain 1 / that peak where it is above 1, taken at once when lower
+// and followed at Release's rate when higher, on the sound 8 frames back, x Ceiling (-24 .. 0 dB, less 0.1 dB). Made
+// as Knob FX sets it: LookAhead, Knee and LF Mono at 0 (no Knob FX knob changes them).
+struct Maximizer {
+    float inv = 0, k = 0;
+    float value[6] {0.25f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f};
+    float gain_to = 1, gain = 1, ceil_to = 1, ceil = 1, gain_step = 0, ceil_step = 0; // targets, now, steps a frame
+    float release = 0, rel = 0, cur = 1, fall = 0, lf = 0, lp[2] {}, fade = 0;
+    int size = 0, w = 0, ahead = 8, from = 8, to = 8; // the ring's size and write place; the read places
+    std::vector<float> bl, br;
+    float env[64] {};
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start); // n at most 64: the stock app's call
+};
+
 // AIR Soft Clipper (Air::H3M::SoftClipper). Parameters: Drive, Curve (Shape), PostGain, Mix, OutLevel, ADAA,
 // StereoLink, ReleaseMode, ReleaseTime, TruePeakLim. Each side x Drive through a tanh, sine or two-segment curve (as a
 // gain f(x) / x), then a peak limiter at 1 (an intersample estimate with True Peak). ADAA (anti-aliasing) is not made:
@@ -414,6 +434,7 @@ private:
     Pumper pumper;
     SoftClipper clipper;
     SaturationFilter bp;
+    Maximizer limiter;
     FinalDelay delay;
     SpringReverb spring;
     DiffusorDelay diff;

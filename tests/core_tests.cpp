@@ -12681,6 +12681,31 @@ void stock_knob_air() {
         for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
         CHECK(KnobAir::decoded(14) && l2 == l && r2 == r);
     }
+    { // Limiter at Gain 0.6 (+16.8 dB), Ceiling 0.8 (-4.9 dB), Release 0.3 on the same bursts (Air::H3M::Maximizer
+      // run on the Mac after the 'limt' message AirLimiter sends it); KnobAir in pieces of 128 frames plays the same
+        auto bursts = [](std::vector<float>& l, std::vector<float>& r) {
+            l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+            for (size_t i = 0; i < 1500; ++i) l[i] = float(0.3 * std::sin(double(i) * 0.05));
+            for (size_t i = 2000; i < 3500; ++i) l[i] = float(0.6 * std::sin(double(i) * 0.05));
+            for (size_t i = 0; i < 4096; ++i) r[i] = l[i] * 0.5f;
+        };
+        const float v[6] {0.6f, 0.8f, 0.0f, 0.3f, 0.0f, 0.0f};
+        stock::Maximizer m;
+        for (unsigned n = 0; n < 6; ++n) m.value[n] = v[n];
+        m.prepare(44100);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) m.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0 && r[100] == -0.2813911736011505f && l[700] == -0.026060769334435463f &&
+              l[1499] == -0.4281342625617981f && l[1510] == 0.00015734744374640286f && l[2000] == 0.00014082336565479636f &&
+              r[2010] == -0.23588933050632477f && l[2100] == -0.46939516067504883f && r[3000] == -0.26466280221939087f &&
+              l[3600] == 3.215702963643707e-05f);
+        KnobAir a;
+        a.start(12, v, 6);
+        std::vector<float> l2, r2;
+        bursts(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 128) a.process(&l2[i], &r2[i], 128);
+        CHECK(KnobAir::decoded(12) && l2 == l && r2 == r);
+    }
     { // Pumper at Depth 0.76, Attack 0.13, Hold 0.63, Release 0.88, Shape 0.5, Speed 0.25 (a beat) on a constant, the
       // transport at 120 BPM from 0 (Air::H3M::Pumper run on the Mac with the position in its settings each 64 frames):
       // its count first runs out at 22050 frames, a beat in, and it pumps there; KnobAir in pieces of 100 frames, given
