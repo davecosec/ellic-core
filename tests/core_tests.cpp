@@ -12344,6 +12344,10 @@ void stock_knob_fx_list() {
     CHECK(stock_knob_text(8, 0, 0.5f) == "448" && stock_knob_text(9, 0, 0.5f) == "664" && stock_knob_text(10, 1, 0.5f) == "3.8");
     CHECK(stock_knob_text(12, 2, 0.76f) == "1.91 s" && stock_knob_text(18, 5, 0.25f) == "-24.1 dB" && stock_knob_text(16, 0, 0.25f) == "1x12\"");
     CHECK(stock_knob_text(14, 0, 0.76f) == "+52 %" && stock_knob_text(1, 1, 0.76f) == "76 %" && stock_knob_text(4, 0, 0.5f) == "62 ms");
+    // Each knob's parameter from stock run kf's map writes (each knob its own value): Amp Sim's Drive the first value,
+    // Reverb's Time the fifth, Bus Compressor's Threshold, Ratio and Output in 50, 19 and 30 steps.
+    CHECK(stock_knob_param(16, 1) == 0 && stock_knob_param(4, 1) == 4 && stock_knob_param(11, 2) == 6 && stock_knob_param(11, 3) == 4);
+    CHECK(stock_knob_from_cc(11, 3, 58) == 9 / 19.0f && stock_knob_from_cc(11, 4, 80) == 19 / 30.0f && stock_knob_param(8, 3) == stock_knob_param(8, 0));
     CHECK(stock_knob_fill(16, 0, 0.25f) == 0.3f && stock_knob_fill(9, 0, 0.13f) == 0.13f && stock_knob_fill(25, 0, 0.5f) == 2 / 3.0f);
     CHECK(stock_knob_label(3, 2) == "-" && stock_knob_param(3, 3) == stock_knob_param(3, 0) && stock_knob_label(11, 3) == "Ratio");
     // AIR Reverb's three entries told apart by the values no knob turns.
