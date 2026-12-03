@@ -235,6 +235,80 @@ private:
     void times();
 };
 
+// AIR Reverb (Air::H3M::StereoReverb; Knob FX's Reverb Small, Medium and Large are its RoomSize and ER Type).
+// Parameters: LowCut, PreDelay, ERGain, RoomSize, RTimeMain, RTimeHigh, RTFreqHigh, HighCut, Mix, InWidth, ERType,
+// ERSpread, ReverbDelay, Density, Ambience, RTimeLow, RTFreqLow, OutWidth. A low cut and an input width matrix; early
+// reflections (eight taps a side from the ER Type's table) and a pre-delayed send to the late reverb: four tanks of six
+// nested all-passes on prime lengths, fed back into each other through low and high shelves; a one-pole high cut and
+// an output width matrix. A RoomSize, Density, ER or delay change fades the part out, takes the change and fades back
+// in. ER Types other than Knob FX's three (5, 7 and 12) give no reflections here.
+struct StereoReverb {
+    struct Tank {
+        int size = 0, last = 0, at = 0, tap[6] {};
+        float c[6] {}, y3 = 0;
+        std::vector<float> line[6];
+    };
+    struct Late {
+        float rate = 44100, dens = 1, dens_to = 1, room = 1, room_to = 1, rt = 0.5f, rt_lo = 0.5f, rt_hi = 0.5f;
+        float g = 0, g_base = 0, g_scale = 0, m = 0, l = 0, h = 0, amb1 = 0, amb2 = 0, e = 0, e_rate = 0, e_to = 0;
+        float lo_a = 0, lo_b = 0, hi_a = 0, hi_b = 0, lo[4][2] {}, hi[4][2] {}, out[4] {};
+        bool fade = false, pending = false, prepared = false;
+        unsigned changes = 0, taken = 0;
+        Tank tank[4];
+        void reserve(float rate);
+        void prepare(float rate);
+        void taps();
+        void density(float v);
+        void size(float v);
+        void ambience(float v);
+        void time(float v);
+        void time_low(float v);
+        void time_high(float v);
+        void freq_low(float x);
+        void freq_high(float x);
+        void process(float* l, float* r, unsigned n, bool end);
+    };
+    struct Side {
+        int pre = 0, off[9] {}, pos[9] {}, size = 0, last = 0, at = 0;
+        float gain_to[8] {}, gain[8] {}, sum = 0;
+        bool on = false, on_to = false;
+        std::vector<float> line;
+        int clamp(int d) const { const int x = d >= size ? last : d; return x < 0 ? 0 : x; }
+        void take();
+    };
+    struct Early {
+        float rate = 44100, spread = 1, g = 0, g_base = 0, g_scale = 0, e = 0, e_rate = 0, e_to = 0;
+        int type = 0;
+        bool fade = false, active = true, pending = false, prepared = false;
+        unsigned changes = 0, taken = 0;
+        Side side[2];
+        void reserve(float rate);
+        void prepare(float rate);
+        void build();
+        void changed(); // after a change: counted for the process (prepared) or taken at once
+        void set_type(int t);
+        void set_spread(float v);
+        void predelay(float v2);
+        void delay(float v2);
+        void process(float* l, float* r, float* el, float* er, unsigned n, bool end);
+    };
+    float rate = 44100, inv = 0, k = 0;
+    float value[18] {0.0f, 0.0f, 0.5f, 1.0f, 0.5f, 0.5f, 0.5f, 0.75f, 0.5f, 0.5f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.5f, 0.5f, 0.5f};
+    // the low cut (the stock app's 2-pole filter, its type 6): the cutoff in cycles a frame glides 1 % a millisecond
+    float lc_to = 0, lc = 0, lc_g = 0, lc_q = 1.5f, lc_k = 0, lc_s[2][4] {};
+    int lc_count = 1, lc_period = 44;
+    float in_m[4] {}, out_m[4] {}, hc_a = 0, hc_b = 0, hc_s[2][2] {};
+    float dry_to = 1, wet_to = 0, er_to = 0, late_to = 0, dry = 1, wet = 0, er = 0, late = 0;
+    float dry_step = 0, wet_step = 0, er_step = 0, late_step = 0; // call-wide
+    Early early;
+    Late tail;
+    float sl[64] {}, sr[64] {}, el[64] {}, erb[64] {};
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start, bool end);
+};
+
 // The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
 // own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
 // the sound through; their caller plays Melodee's stand-in.
@@ -268,6 +342,7 @@ private:
     FinalDelay delay;
     SpringReverb spring;
     DiffusorDelay diff;
+    StereoReverb reverb;
 };
 
 } // namespace melodee::stock
