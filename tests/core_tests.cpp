@@ -12117,7 +12117,7 @@ void stock_pad_sound() {
     CHECK(ir(FilterKind::Hp1, 0.29f, 0.0f, {0.989548087f, -0.0206853412f, -0.0202529393f, -0.019829575f}));
     // The file's other types (the stock app's two-channel FilterS80 functions run on an impulse).
     CHECK(kind_of_type(1) == FilterKind::Lp1 && kind_of_type(6) == FilterKind::Hp1 && kind_of_type(22) == FilterKind::Bb8);
-    CHECK(kind_of_type(29) == FilterKind::Classic && kind_of_type(23) == FilterKind::Off && kind_of_type(0) == FilterKind::Off);
+    CHECK(kind_of_type(29) == FilterKind::Classic && kind_of_type(23) == FilterKind::Model1 && kind_of_type(0) == FilterKind::Off);
     CHECK(ir(FilterKind::Lp1, 0.5f, 0.0f, {0.0861133561f, 0.0786978453f, 0.071920909f, 0.0657275617f, 0.0600675382f}));
     CHECK(ir(FilterKind::Lp6, 0.5f, 0.25f, {0.0f, 0.0f, 0.0f, 5.48172565e-08f, 5.82949269e-07f}));
     CHECK(ir(FilterKind::Hp8, 0.4f, 0.5f, {0.968794107f, -0.108295783f, -0.114094391f, -0.115350626f, -0.114076138f}));
@@ -12409,6 +12409,22 @@ void stock_pad_fx_effects() {
         run(off, l2, r2);
         CHECK(l2 == in);
     }
+}
+
+// The pad filter's Vocal 1-3 (stock_pad.h): Vocal 3 at cutoff 0.5, Reso 0.3, an impulse's first frame as the stock
+// app's function gives it (its four bands' g and d read from the stock code run on the Mac).
+void stock_pad_vocal() {
+    using namespace stock;
+    CHECK(kind_of_type(26) == FilterKind::Vocal1 && kind_of_type(28) == FilterKind::Vocal3 && kind_of_type(23) == FilterKind::Model1 && kind_of_type(25) == FilterKind::Model3);
+    (void)filter_tables(44100);
+    Filter f;
+    f.start(FilterKind::Vocal3, 0.5f, 0.3f, 44100);
+    float l = 1, r = 0;
+    f.process(l, r);
+    const float g[4] {0.010619135573506355f, 0.03185984119772911f, 0.053107716143131256f, 0.0743674784898758f};
+    const float d[4] {0.9980448484420776f, 0.9939899444580078f, 0.9897451996803284f, 0.9853148460388184f};
+    const float want = (0.6f * d[0] * g[0] + 0.2f * d[2] * g[2]) + (0.3f * d[1] * g[1] + 0.1f * d[3] * g[3]);
+    CHECK(std::fabs(l - want) < 1e-8f && r == 0);
 }
 
 void stock_pad_fx_values() {
@@ -12710,6 +12726,7 @@ int main() {
     stock_compressor();
     stock_pad_fx_values();
     stock_pad_fx_effects();
+    stock_pad_vocal();
     stock_knob_fx_list();
     mpc_project_save_sample_names();
     empty_pads_round_trip();
