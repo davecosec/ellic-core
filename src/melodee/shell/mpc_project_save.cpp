@@ -618,6 +618,17 @@ void save_into_mpc_project(xpj::Document& document, MpcProjectMap& map, const Pr
         for (unsigned n = 0; n < std::min<unsigned>(MpcProjectMap::pads, sampler_pads); ++n) {
             if (same_pad(a.pads[n], b.pads[n])) continue;
             auto& pm = m.pad[n];
+            // An empty pad (no instrument of its own in the map) still holds its route through Knob FX's insert: the
+            // instrument of its place, as the stock app's list writes all 128.
+            if (pm.instrument < 0 && !a.pads[n].used() && !b.pads[n].used() && instruments && n < instruments->items.size()) {
+                PadSound route = b.pads[n];
+                route.stock_direct = a.pads[n].stock_direct;
+                if (same_pad(a.pads[n], route)) {
+                    put(at(&instruments->items[n], {"mixable", "audioRoute", "destination"}), a.pads[n].stock_direct ? 2 : 1);
+                    ++report.pads;
+                    continue;
+                }
+            }
             PadSound was = b.pads[n];
             if (a.pads[n].sample != b.pads[n].sample) { // a WAV file put on the pad: its layer and slice name it
                 // A pad that had none: compared with what its instrument held, so only what differs from that is written.

@@ -10211,6 +10211,19 @@ void mpc_project_save_changes() {
         const Value& route = *route_doc.root.find("data")->find("tracks")->items[0].find("program")->find("drum")->find("instruments")
                                  ->items[0].find("mixable")->find("audioRoute");
         CHECK(route_save.pads == 1 && route.find("destination")->text == "2");
+        // an empty pad (no instrument in the map): the instrument of its place
+        Document empty_doc;
+        CHECK(parse(routed, empty_doc).empty());
+        auto empty = std::make_unique<Project>(*before);
+        empty->tracks[0].pads[0] = PadSound {};
+        auto empty_past = std::make_unique<Project>(*empty);
+        empty_past->tracks[0].pads[0].stock_direct = true;
+        MpcProjectMap empty_map = map;
+        empty_map.tracks[0].pad[0].instrument = -1;
+        MpcSave empty_save;
+        save_into_mpc_project(empty_doc, empty_map, *empty, *before_patterns, *empty_past, *before_patterns, empty_save);
+        CHECK(empty_save.pads == 1 && empty_doc.root.find("data")->find("tracks")->items[0].find("program")->find("drum")
+                  ->find("instruments")->items[0].find("mixable")->find("audioRoute")->find("destination")->text == "2");
     }
     { // an end moved to the sample's end (0 in the model): the WAV file's last frame, as the stock app writes it, never 0
         auto cut = std::make_unique<Project>(*before);
