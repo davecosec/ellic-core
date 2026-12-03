@@ -12706,6 +12706,32 @@ void stock_knob_air() {
         for (size_t i = 0; i < l2.size(); i += 128) a.process(&l2[i], &r2[i], 128);
         CHECK(KnobAir::decoded(12) && l2 == l && r2 == r);
     }
+    { // Amp Sim at stock run kf's e16-set values (Drive 0.5, SoftClip 0.76, Bass 0.13, Mid 0.63, Treble 0.88, CabModel
+      // 0.25: 1x12") on the same bursts (Air::H3M::AmpSimulator run on the Mac); KnobAir in pieces of 100 frames plays
+      // the same
+        auto bursts = [](std::vector<float>& l, std::vector<float>& r) {
+            l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+            for (size_t i = 0; i < 1500; ++i) l[i] = float(0.3 * std::sin(double(i) * 0.05));
+            for (size_t i = 2000; i < 3500; ++i) l[i] = float(0.6 * std::sin(double(i) * 0.05));
+            for (size_t i = 0; i < 4096; ++i) r[i] = l[i] * 0.5f;
+        };
+        const float v[11] {0.5f, 0.76f, 0.0f, 0.0f, 0.13f, 0.63f, 0.5f, 0.88f, 0.5f, 0.25f, 1.0f};
+        stock::AmpSimulator m;
+        for (unsigned n = 0; n < 11; ++n) m.value[n] = v[n];
+        m.prepare(44100);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) m.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0.06994640082120895f && r[100] == -0.08460615575313568f && l[700] == -0.0968773290514946f &&
+              l[1499] == -0.014205891638994217f && l[1510] == 0.008153455331921577f && l[2000] == -0.001310367719270289f &&
+              r[2010] == 0.023551970720291138f && l[2100] == -0.23114372789859772f && r[3000] == -0.017072241753339767f &&
+              l[3600] == 0.03754332289099693f);
+        KnobAir a;
+        a.start(16, v, 11);
+        std::vector<float> l2, r2;
+        bursts(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(KnobAir::decoded(16) && l2 == l && r2 == r);
+    }
     { // Pumper at Depth 0.76, Attack 0.13, Hold 0.63, Release 0.88, Shape 0.5, Speed 0.25 (a beat) on a constant, the
       // transport at 120 BPM from 0 (Air::H3M::Pumper run on the Mac with the position in its settings each 64 frames):
       // its count first runs out at 22050 frames, a beat in, and it pumps there; KnobAir in pieces of 100 frames, given

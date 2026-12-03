@@ -363,6 +363,219 @@ void TubeDrive::process(float* l, float* r, unsigned n, bool start) {
     }
 }
 
+// Amp Sim (Air::H3M::AmpSimulator, ctor 0x40b0b30, setParameter 0x40b0c20, prepare 0x40b11c0, process 0x40b03e0 in
+// the stock app). Drive x and SoftClip s: d = (2 - s) s x, the stages' drive 0.25 + 16 d^2 (its gain after the
+// second 1 under 4, else 16 / drive^2), their low pass at 4000 + 18000 (1 - d)^2 Hz; y = x (1 - s / 2): the soft
+// clip q (1 - (y / 12) q^2) of q = the second stage x (0.5 + 8 y^2) within +-2 (+-10000 when y is 0.01 or less).
+// TopBoost 8 v^2; Bias 0.1 + 0.9 v (gliding at a tenth of the others). Bass above 0.5: 4 v^2 - 1 of the lows under
+// 150 Hz, else -1 under 20 + 1000 (0.5 - v)^2 Hz; Mid 4 v^2 - 1 at 250 x 16^MidFreq Hz; Treble a low pass at 2000 +
+// 5000 v^2 Hz; Output 0.087 x exp((v - 0.5) 2.7726) x the cabinet's last value. The cabinet's twelve: a high pass at
+// 20 + 1000 v^2 Hz (damping 2 - 1.8 v), a filter at 100 + 6000 v^2 Hz (2 - 1.8 v) whose band and high parts it adds
+// at 8 v^2 - 2 each, two taps (1 - v)^2 x 10 ms and that x (1 - v) back at v - 0.5, a peak at 2000 + 18000 v^2 Hz
+// (damping 1 - 0.8 v), and Output's factor. The 2-pole filters' coefficient from a = 1 - cos(2 pi f / rate) is
+// sqrt(h^2 + 2 a) - h with h = a / 2 (the peak's: damping x a / 2). The values glide by 32 / rate of the way a
+// frame, set once a call. The input-silent sleep is not made.
+namespace {
+constexpr float amp_cab[11][12] { // CabModel's twelve values for parameters 11-22, model by model (0x66998c0)
+    {0.0f, 0.5f, 1.0f, 0.0f, 0.477f, 0.758f, 1.0f, 1.0f, 0.5f, 0.697f, 0.636f, 0.386f},
+    {0.152f, 0.47f, 0.455f, 0.106f, 0.492f, 0.515f, 0.303f, 0.886f, 0.621f, 0.394f, 0.4f, 0.5f},
+    {0.235f, 0.886f, 0.318f, 0.409f, 0.0f, 0.477f, 0.735f, 0.705f, 0.697f, 0.477f, 0.697f, 0.55f},
+    {0.212f, 0.818f, 0.477f, 0.348f, 0.076f, 0.53f, 0.614f, 0.258f, 0.333f, 0.402f, 0.652f, 0.5f},
+    {0.242f, 0.886f, 0.591f, 0.894f, 0.439f, 0.5f, 0.848f, 0.818f, 0.833f, 0.5f, 0.303f, 0.5f},
+    {0.205f, 0.689f, 0.455f, 0.0f, 0.379f, 0.561f, 0.697f, 0.598f, 0.697f, 0.5f, 0.303f, 0.5f},
+    {0.167f, 0.886f, 0.227f, 0.545f, 0.515f, 0.47f, 0.629f, 0.826f, 0.379f, 0.5f, 0.879f, 0.5f},
+    {0.333f, 0.886f, 0.477f, 0.455f, 0.371f, 0.515f, 0.735f, 0.75f, 0.735f, 0.402f, 0.78f, 0.5f},
+    {0.212f, 0.6f, 0.045f, 0.523f, 0.53f, 0.386f, 0.659f, 0.326f, 0.53f, 0.417f, 0.182f, 1.0f},
+    {0.288f, 0.386f, 0.045f, 0.523f, 0.53f, 0.386f, 0.644f, 0.242f, 0.545f, 0.0f, 0.0f, 1.0f},
+    {0.947f, 0.545f, 0.318f, 0.409f, 0.485f, 0.477f, 0.682f, 0.652f, 0.402f, 0.5f, 0.553f, 0.5f},
+};
+constexpr float twelfth = 0x1.5554fcp-4f; // 0.083333
+constexpr float two_pi = 0x1.921fb6p+2f;
+float amp_coef(float a, float h) { return std::sqrt(fma(h, h, a + a)) - h; }
+} // namespace
+
+void AmpSimulator::reserve(float r) {
+    const std::size_t n = 2 * std::size_t(int(r * 0.01f) + 1);
+    if (ring.size() < n) ring.assign(n, 0.0f);
+}
+
+void AmpSimulator::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    k = inv * 32.0f;
+    for (Side& s : side) { s = Side {}; s.c0 = -0x1.f0b630p-1f; s.e0 = -0x1.f55476p-2f; }
+    w60 = one_pole(inv * 60.0f);
+    w5500 = one_pole(inv * 5500.0f);
+    reserve(r);
+    size = int(r * 0.01f) + 1;
+    std::fill(ring.begin(), ring.begin() + 2 * size, 0.0f);
+    w = 0;
+    for (unsigned n = 0; n < 23; ++n) set(n, value[n]);
+    bias = 0.1f;
+    drive = drive_to;
+    top = top_to;
+    norm = drive > 4.0f ? 1.0f : 16.0f / (drive * drive);
+    a = a_to;
+    b = b_to;
+    lp = lp_to;
+    out = out_to;
+    gliding = false;
+}
+
+void AmpSimulator::set(unsigned n, float v) {
+    if (n >= 23) return;
+    value[n] = v;
+    switch (n) {
+    case 0: case 1: {
+        const float x = value[0], s = value[1];
+        const float d = (2.0f - s) * (s * x), q = 1.0f - d;
+        drive_to = fma(d * d, 16.0f, 0.25f);
+        lp_to = one_pole(fma(q * q, 18000.0f, 4000.0f) * inv);
+        const float y = x * fma(-s, 0.5f, 1.0f);
+        hi = y > 0.01f ? 2.0f : 10000.0f;
+        lo = 0.0f - hi;
+        a_to = fma(y * y, 8.0f, 0.5f);
+        b_to = y * twelfth;
+        break;
+    }
+    case 2: top_to = v * v * 8.0f; break;
+    case 3: bias_to = fma(v, 0x1.ccccccp-1f, 0.1f); break;
+    case 4:
+        if (v > 0.5f) { bass_gain = fma(v * v, 4.0f, -1.0f); bass_c = one_pole(150.0f * inv); }
+        else { bass_gain = -1.0f; bass_c = one_pole(fma((0.5f - v) * (0.5f - v), 1000.0f, 20.0f) * inv); }
+        break;
+    case 5: mid_gain = fma(v * v, 4.0f, -1.0f); break;
+    case 6: {
+        const float c = 1.0f - float(std::cos(double((inv * two_pi) * (expf_(v * 0x1.62e430p+1f) * 250.0f))));
+        mid_c = amp_coef(c, c * 0.5f);
+        break;
+    }
+    case 7: {
+        const float c = 1.0f - float(std::cos(double(fma(v * v, 5000.0f, 2000.0f) * two_pi * inv)));
+        treble_c = amp_coef(c, c * 0.5f);
+        break;
+    }
+    case 8: case 22: out_to = value[22] * 0x1.645a1cp-4f * expf_((value[8] - 0.5f) * 0x1.62e48ep+1f); break;
+    case 9: {
+        const int model = choice(v, 10);
+        for (unsigned m = 11; m < 23; ++m) set(m, amp_cab[model][m - 11]);
+        out = out_to;
+        break;
+    }
+    case 10: stereo = choice(v, 1) != 0; break;
+    case 11: hp_c = one_pole(fma(v * v, 1000.0f, 20.0f) * inv); break;
+    case 12: hp_d = fma(-v, 0x1.ccccccp+0f, 2.0f); break;
+    case 13: cab_c = one_pole(fma(v * v, 6000.0f, 100.0f) * inv); break;
+    case 14: cab_d = fma(-v, 0x1.ccccccp+0f, 2.0f); break;
+    case 15: cab_bp = fma(v * v, 8.0f, -2.0f); break;
+    case 16: cab_hp = fma(v * v, 8.0f, -2.0f); break;
+    case 17: case 18: {
+        const float f = (1.0f - value[17]) * (1.0f - value[17]) * rate, t = f * 0.01f;
+        tap1 = f > 150.0f ? int(t + 0.5f) : 1;
+        const float u = (1.0f - value[18]) * t;
+        tap2 = u > 1.5f ? int(u + 0.5f) : 1;
+        break;
+    }
+    case 19: taps_gain = v - 0.5f; break;
+    default: { // 20, 21
+        peak_d = fma(-value[21], 0x1.99999ap-1f, 1.0f);
+        const float c = 1.0f - float(std::cos(double((inv * two_pi) * fma(value[20] * value[20], 18000.0f, 2000.0f))));
+        peak_c = amp_coef(c, (peak_d * 0.5f) * c);
+        break;
+    }
+    }
+    changed = true;
+}
+
+void AmpSimulator::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        gliding = false;
+        drive_step = top_step = a_step = b_step = out_step = lp_step = 0;
+        if (changed) {
+            auto step = [this](float to, float& now, float& s) {
+                s = (to - now) * k;
+                if (std::fabs(s) < 0x1.0c6f7ap-20f) { s = 0; now = to; }
+                else gliding = true;
+            };
+            step(drive_to, drive, drive_step);
+            step(top_to, top, top_step);
+            step(a_to, a, a_step);
+            step(b_to, b, b_step);
+            step(out_to, out, out_step);
+            step(lp_to, lp, lp_step);
+            changed = gliding;
+        }
+    }
+    const float kb = k * 0.1f;
+    int i4 = w + tap1, i5 = w + tap2;
+    if (i4 >= size) i4 -= size;
+    if (i5 >= size) i5 -= size;
+    for (unsigned i = 0; i < n; ++i) {
+        const float in[2] {l[i], stereo ? r[i] : l[i]};
+        if (gliding) {
+            drive += drive_step;
+            top += top_step;
+            norm = drive > 4.0f ? 1.0f : 16.0f / (drive * drive);
+            out += out_step;
+            a += a_step;
+            b += b_step;
+            lp += lp_step;
+        }
+        const float nb = norm * a;
+        bias = fma(bias_to - bias, kb, bias);
+        if (--w < 0) w = size - 1;
+        if (--i4 < 0) i4 = size - 1;
+        if (--i5 < 0) i5 = size - 1;
+        float o[2];
+        for (unsigned j = 0; j < 2; ++j) {
+            Side& s = side[j];
+            float u = fma(in[j] + in[j], drive, s.c0);
+            u = fma(s.c0 + 2.0f, -bias, u);
+            u = std::min(2.0f, std::max(-2.0f, u));
+            float e = u - fma(u * u * u, twelfth, s.c0);
+            s.c0 = fma(e, w60, s.c0);
+            s.a80 = fma(e - s.a80, lp, s.a80);
+            const float t = s.a80 - (s.b140 + s.b120);
+            s.b120 = fma(t, w5500, s.b120);
+            s.b140 = fma(s.b120, w5500, s.b140);
+            u = fma(fma(s.b120, top, s.a80), drive, -0.5f);
+            u = std::min(2.0f, std::max(-2.0f, u));
+            e = u - fma(u * u * u, twelfth, s.e0);
+            s.e0 = fma(e, w60, s.e0);
+            s.aa0 = fma(e - s.aa0, lp, s.aa0);
+            const float z = std::min(hi, std::max(lo, s.aa0 * nb));
+            const float q = fma(-b, z * z, 1.0f);
+            const float y0 = fma(q, z, 0x1.5798eep-27f);
+            s.d100 = fma(fma(q, z, -s.d100), w60, s.d100);
+            const float y = y0 - s.d100;
+            s.bass = fma(y - s.bass, bass_c, s.bass);
+            s.m1 = fma(y - (s.m1 + s.m2), mid_c, s.m1);
+            s.m2 = fma(s.m1, mid_c, s.m2);
+            float v = y - (s.t1 + s.t2);
+            v = fma(s.bass, bass_gain, v);
+            v = fma(s.m1, mid_gain, v);
+            s.t1 = fma(v, treble_c, s.t1);
+            s.t2 = fma(s.t1, treble_c, s.t2);
+            const float h = fma(s.k1, -cab_d, s.t2 - s.k2);
+            s.k1 = fma(h, cab_c, s.k1);
+            s.k2 = fma(s.k1, cab_c, s.k2);
+            ring[2 * std::size_t(w) + j] = h;
+            float x = fma(s.k1, cab_bp, h * cab_hp) + s.t2;
+            x = fma(ring[2 * std::size_t(i4) + j] + ring[2 * std::size_t(i5) + j], taps_gain, x);
+            const float p = fma(s.p1, -peak_d, (s.last - s.p2) + x);
+            s.p1 = fma(p, peak_c, s.p1);
+            s.p2 = fma(s.p1, peak_c, s.p2);
+            s.last = x;
+            const float hp = fma(s.h1, -hp_d, s.p2 - s.h2);
+            s.h1 = fma(hp, hp_c, s.h1);
+            s.h2 = fma(s.h1, hp_c, s.h2);
+            o[j] = hp * out;
+        }
+        l[i] = o[0];
+        r[i] = o[1];
+    }
+}
+
 // Ensemble (Air::H3M::Ensemble, ctor 0x40e6e70, setParameter 0x40e6f00, prepare 0x40e7070, process 0x40e6670 in the
 // stock app). Rate: 1 + 1.98 (v - 0.5) Hz below 0.5, 1 + (v - 0.5)(1.98 + 64.08 (v - 0.5)^2) above; Depth and Delay
 // 24 v^2 ms; Shimmer 0.1 v; Width 1.5 v; Mix m: dry 1 - m^2, the line's input 0.3 m - 0.15 m^2. The line (int(0.05
@@ -2381,16 +2594,16 @@ void MultiChorus::process(float* l, float* r, unsigned n, bool start) {
 }
 
 namespace {
-enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobLimiter = 12, KnobPumper = 13, KnobTransient = 14, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobLimiter = 12, KnobPumper = 13, KnobTransient = 14, KnobNoiseGate = 15, KnobAmpSim = 16, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
 bool is_reverb(unsigned fx) { return fx == KnobReverbSmall || fx == KnobReverbMedium || fx == KnobReverbLarge; }
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobLimiter || fx == KnobPumper || fx == KnobTransient || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobLimiter || fx == KnobAmpSim || fx == KnobPumper || fx == KnobTransient || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
 
 // The lines are made and written once here at 96 kHz, so that picking an effect on the audio thread later only clears
 // memory already in use (a first write of new pages there took longer than a block).
 KnobAir::KnobAir() {
-    limiter.reserve(96000); delay.reserve(96000); spring.reserve(96000); diff.reserve(96000); reverb.reserve(96000); chorus.reserve(96000);
+    limiter.reserve(96000); amp.reserve(96000); delay.reserve(96000); spring.reserve(96000); diff.reserve(96000); reverb.reserve(96000); chorus.reserve(96000);
     delay.prepare(96000); spring.prepare(96000); diff.prepare(96000); reverb.prepare(96000);
     prepare(96000); prepare(44100);
 }
@@ -2408,6 +2621,7 @@ void KnobAir::prepare(float r) {
     clipper.prepare(r);
     bp.prepare(r);
     limiter.prepare(r);
+    amp.prepare(r);
     if (fx == KnobDelay) delay.prepare(r); // their lines only for the effect in use
     if (fx == KnobSpring) spring.prepare(r);
     if (fx == KnobDiffDelay) diff.prepare(r);
@@ -2464,6 +2678,9 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobLimiter) {
         for (unsigned n = 0; n < 6 && n < count; ++n) limiter.value[n] = values[n];
         limiter.prepare(rate);
+    } else if (fx == KnobAmpSim) {
+        for (unsigned n = 0; n < 11 && n < count; ++n) amp.value[n] = values[n];
+        amp.prepare(rate);
     } else if (fx == KnobDelay) {
         for (unsigned n = 0; n < 10 && n < count; ++n) delay.value[n] = values[n];
         delay.bpm = bpm_;
@@ -2494,6 +2711,7 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobSoftClipper) clipper.set(n, v);
     else if (fx == KnobBPFilter) bp.set(n, v);
     else if (fx == KnobLimiter) limiter.set(n, v);
+    else if (fx == KnobAmpSim) { if (n < 11) amp.set(n, v); }
     else if (fx == KnobDelay) delay.set(n, v);
     else if (fx == KnobSpring) spring.set(n, v);
     else if (fx == KnobDiffDelay) diff.set(n, v);
@@ -2519,6 +2737,7 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobSoftClipper) clipper.process(l + at, r + at, m, start);
         else if (fx == KnobBPFilter) bp.process(l + at, r + at, m, start);
         else if (fx == KnobLimiter) limiter.process(l + at, r + at, m, start);
+        else if (fx == KnobAmpSim) amp.process(l + at, r + at, m, start);
         else if (fx == KnobDelay) delay.process(l + at, r + at, m, start, end);
         else if (fx == KnobSpring) spring.process(l + at, r + at, m, start);
         else if (fx == KnobDiffDelay) diff.process(l + at, r + at, m, start);

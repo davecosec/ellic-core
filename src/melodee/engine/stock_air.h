@@ -52,6 +52,34 @@ struct VintagePhaser {
     void process(float* l, float* r, unsigned n, bool start, bool end);
 };
 
+// AIR Amp Sim (Air::H3M::AmpSimulator). Parameters: Drive, SoftClip, TopBoost, Bias, Bass, Mid, MidFreq, Treble,
+// Output, CabModel, Stereo (the plug-in's eleven), then the cabinet's twelve, which CabModel sets from the stock app's
+// table of eleven models. Each side (Mode Mono: the left on both): two clipping stages x^3 / 12 within +-2, each in a
+// one-pole at 60 Hz and a low pass that Drive and SoftClip close; a peak band at 5.5 kHz (TopBoost) between them;
+// a soft clip after; Bass, Mid and Treble; then the cabinet: four 2-pole state-variable filters and two taps of a
+// 10 ms line, x Output.
+struct AmpSimulator {
+    struct Side {
+        float c0 = 0, a80 = 0, b120 = 0, b140 = 0, e0 = 0, aa0 = 0, d100 = 0, bass = 0, m1 = 0, m2 = 0, t1 = 0, t2 = 0;
+        float h1 = 0, h2 = 0, k1 = 0, k2 = 0, p1 = 0, p2 = 0, last = 0;
+    };
+    float rate = 44100, inv = 0, k = 0;
+    float value[23] {0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.1f, 1.0f};
+    bool stereo = true, changed = false, gliding = false;
+    float drive_to = 0, drive = 0, top_to = 0, top = 0, a_to = 0, a = 0, b_to = 0, b = 0, out_to = 0, out = 0;
+    float lp_to = 0, lp = 0, bias_to = 0, bias = 0, norm = 1, hi = 0, lo = 0;
+    float drive_step = 0, top_step = 0, a_step = 0, b_step = 0, out_step = 0, lp_step = 0; // call-wide
+    float w60 = 0, w5500 = 0, bass_gain = 0, bass_c = 0, mid_gain = 0, mid_c = 0, treble_c = 0;
+    float hp_c = 0, hp_d = 0, cab_c = 0, cab_d = 0, cab_bp = 0, cab_hp = 0, taps_gain = 0, peak_c = 0, peak_d = 0;
+    int tap1 = 1, tap2 = 1, size = 0, w = 0;
+    Side side[2];
+    std::vector<float> ring; // left and right a frame
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
 // AIR Tube Drive (Air::H3M::TubeDrive). Parameters: Drive, Headroom, Saturation, Output. Each side: the input
 // with three times its high part above a one-pole (Saturation's cutoff) added, x the drive gain, less 0.22, held
 // within +-2 and through x + x^3 (-0.1025 + 0.002914 x^2); its DC taken out at 250 / rate; x the output gain, then a
@@ -435,6 +463,7 @@ private:
     SoftClipper clipper;
     SaturationFilter bp;
     Maximizer limiter;
+    AmpSimulator amp;
     FinalDelay delay;
     SpringReverb spring;
     DiffusorDelay diff;
