@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/engine/stock_akai.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -426,8 +427,8 @@ struct StereoReverb {
 };
 
 // The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
-// own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
-// the sound through; their caller plays Melodee's stand-in.
+// own), and Akai's own plug-ins (stock_akai.h, KnobAkai): the effect's list index (stock_knob_fx.h) and its state's
+// values. Effects not made here (decoded() false) pass the sound through; their caller plays Melodee's stand-in.
 class KnobAir {
 public:
     static constexpr unsigned block = 64;
@@ -468,6 +469,7 @@ private:
     SpringReverb spring;
     DiffusorDelay diff;
     StereoReverb reverb;
+    KnobAkai akai;
 };
 
 } // namespace melodee::stock

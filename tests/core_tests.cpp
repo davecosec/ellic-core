@@ -12544,6 +12544,57 @@ void stock_pad_fx_effects() {
     }
 }
 
+// The Knob FX insert's Akai plug-ins (engine/stock_akai.h): Auto-Pan (DryWet 0.88, Rate 1), Auto-Wah, Bus
+// Compressor and Sample Delay on impulses, the frames as the stock app's plug-ins and AkaiInsertEffect give them
+// (their code run on the Mac), one 64-frame block late (Sample Delay not); in pieces of 100 frames the same.
+void stock_knob_akai() {
+    using stock::KnobAir;
+    CHECK(KnobAir::decoded(24) && KnobAir::decoded(23) && KnobAir::decoded(11) && KnobAir::decoded(3) && stock::KnobAkai::decoded(24) && !stock::KnobAkai::decoded(22));
+    for (unsigned piece : {64u, 100u}) {
+        std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+        l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+        KnobAir a; a.prepare(44100);
+        const float v[2] {0.88f, 1.0f};
+        a.start(24, v, 2);
+        for (size_t i = 0; i < l.size(); i += piece) a.process(&l[i], &r[i], unsigned(std::min<size_t>(piece, l.size() - i)));
+        unsigned nonzero = 0;
+        for (size_t i = 0; i < l.size(); ++i) nonzero += (l[i] != 0) + (r[i] != 0);
+        CHECK(nonzero == 4 && l[64] == 0.1420000046491623f && r[1064] == 0.0966159924864769f &&
+              l[3064] == 0.1812373697757721f && r[3064] == -0.0987626388669014f);
+    }    for (unsigned piece : {64u, 100u}) { // Auto-Wah at the stock run's set values
+        std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+        l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+        KnobAir a; a.prepare(44100);
+        const float v[6] {0.63f, 0.13f, 0.76f, 0.88f, 0.5f, 0.25f};
+        a.start(23, v, 6);
+        for (size_t i = 0; i < l.size(); i += piece) a.process(&l[i], &r[i], unsigned(std::min<size_t>(piece, l.size() - i)));
+        CHECK(l[63] == 0 && l[64] == 0.24108241498470306f && l[65] == 0.003784828120842576f && l[100] == 0.004003013484179974f &&
+              r[1064] == 0.12054120749235153f && r[1070] == 0.002136797644197941f && l[3064] == 0.06018897891044617f &&
+              r[3100] == -0.0007551566231995821f);
+    }
+    { // Bus Compressor at the stock run's set values
+        std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+        l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+        KnobAir a; a.prepare(44100);
+        const float v[7] {0.25f, 0.88f, 0.0f, 0.6333333f, 0.1052632f, 0.5f, 0.76f};
+        a.start(11, v, 7);
+        for (size_t i = 0; i < l.size(); i += 100) a.process(&l[i], &r[i], unsigned(std::min<size_t>(100, l.size() - i)));
+        CHECK(l[64] == 4.050815105438232f && r[1064] == 2.025407552719116f && l[3064] == 1.012703776359558f && r[3064] == -1.012703776359558f);
+    }
+    { // Sample Delay (not late; the stock app's own code nulls stock run kf's takes exactly): Left 0.13, Right 0.63 at
+      // 44.1 kHz read 1433 and 6945 frames back; at the start the dry sound fades into the delayed one over 512 frames
+        std::vector<float> l(8192, 0.0f), r(8192, 0.0f);
+        l[0] = 1; r[1000] = 0.5f;
+        KnobAir a; a.prepare(44100);
+        const float v[4] {0.13f, 0.63f, 0.0f, 0.0f};
+        a.start(3, v, 4);
+        for (size_t i = 0; i < l.size(); i += 100) a.process(&l[i], &r[i], unsigned(std::min<size_t>(100, l.size() - i)));
+        unsigned nonzero = 0;
+        for (size_t i = 0; i < l.size(); ++i) nonzero += (l[i] != 0) + (r[i] != 0);
+        CHECK(l[0] == 1.0f && l[1433] == 1.0f && r[7945] == 0.5f && nonzero == 3);
+    }
+}
+
 // The Knob FX insert's AIR effects (engine/stock_air.h): Phaser at its defaults (Ninety) and at Tron, Feedback 0.7,
 // Tube Drive, Ensemble, Delay, Diff Delay, Spring Reverb and Noise Gate, an impulse each side, the frames as the stock app's parts give them (their code run on the Mac);
 // the insert in pieces of any size plays as in the stock app's 64-frame calls.
@@ -13093,6 +13144,7 @@ void run_all() {
     stock_pad_fx_values();
     stock_pad_fx_effects();
     stock_knob_air();
+    stock_knob_akai();
     stock_pad_vocal();
     stock_knob_fx_list();
     mpc_project_save_sample_names();

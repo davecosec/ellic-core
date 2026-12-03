@@ -24,6 +24,9 @@ test: build/core-tests
 	build/core-tests
 build/core-tests: $(TEST_OBJECTS)
 	$(CXX) $(CXXFLAGS) $^ -o $@
+STOCK_OBJECTS := $(patsubst %.cpp,build/obj/%.o,$(CORE_STOCK_SOURCES))
+$(STOCK_OBJECTS): CXXFLAGS += $(CORE_STOCK_FLAGS)
+$(STOCK_OBJECTS): core.mk
 build/obj/%.o: %.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CORE_CPPFLAGS) $(CXXFLAGS) -c $< -o $@

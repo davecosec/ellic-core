@@ -2598,7 +2598,7 @@ enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobRev
 bool is_reverb(unsigned fx) { return fx == KnobReverbSmall || fx == KnobReverbMedium || fx == KnobReverbLarge; }
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobLimiter || fx == KnobAmpSim || fx == KnobPumper || fx == KnobTransient || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return KnobAkai::decoded(fx) || is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobLimiter || fx == KnobAmpSim || fx == KnobPumper || fx == KnobTransient || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
 
 // The lines are made and written once here at 96 kHz, so that picking an effect on the audio thread later only clears
 // memory already in use (a first write of new pages there took longer than a block).
@@ -2622,6 +2622,7 @@ void KnobAir::prepare(float r) {
     bp.prepare(r);
     limiter.prepare(r);
     amp.prepare(r);
+    akai.prepare(r);
     if (fx == KnobDelay) delay.prepare(r); // their lines only for the effect in use
     if (fx == KnobSpring) spring.prepare(r);
     if (fx == KnobDiffDelay) diff.prepare(r);
@@ -2644,6 +2645,7 @@ void KnobAir::position(double beats) {
 
 void KnobAir::start(unsigned f, const float* values, unsigned count) {
     fx = decoded(f) ? f : ~0u;
+    akai.start(fx, values, count);
     if (fx == KnobFlanger) {
         for (unsigned n = 0; n < 5 && n < count; ++n) flanger.value[n] = values[n];
         flanger.prepare(rate);
@@ -2700,7 +2702,8 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
 }
 
 void KnobAir::set(unsigned n, float v) {
-    if (fx == KnobFlanger) flanger.set(n, v);
+    if (KnobAkai::decoded(fx)) akai.set(n, v);
+    else if (fx == KnobFlanger) flanger.set(n, v);
     else if (fx == KnobPhaser) phaser.set(n, v);
     else if (fx == KnobTubeDrive) tube.set(n, v);
     else if (fx == KnobEnsemble) ensemble.set(n, v);
@@ -2723,6 +2726,7 @@ void KnobAir::process(float* l, float* r, unsigned n) {
     const double pos = pos_; // the beats at the first frame here
     pos_ += double(n) * (bpm_ / 60.0 / double(rate));
     if (fx == ~0u) return;
+    if (KnobAkai::decoded(fx)) { akai.process(l, r, n); return; }
     unsigned at = 0;
     while (at < n) {
         const unsigned m = std::min(n - at, block - phase64);
