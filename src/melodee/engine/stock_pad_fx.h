@@ -9,7 +9,7 @@
 // 1/2 track), for sample-purist's Purist (its docs/PLAN.md, phase 7c; reference/session-1/FINDINGS.md "Pad FX"). Read
 // from the stock app's machine code (classes PadControlledLoFi, ...LfoFilter, ...RingModulator, ...CombFilter,
 // ...Delay, ...RevStepper, ...BeatRepeat, and the AIR parts PadControlledH3Wrapper runs: Air::H3M::VintageFlanger,
-// ...VintageChorus)
+// ...VintageChorus, ...DattorroReverbSimplified)
 // and null-tested against its takes. Melodee does not use it:
 // EngineHost::use_stock_pad_fx() switches it on.
 //
@@ -119,9 +119,32 @@ private:
         void set(unsigned n, float v);
         void process(float* l, float* r, unsigned n, bool start);
     };
+    // Reverb: the stock app's Air::H3M::DattorroReverbSimplified as Pad FX runs it (its Mix 1, Modulation Amount 0, the
+    // filters and Stereo Width at their defaults). Its parameters 0..1: 0 Pre-Delay, 3 Diffusion, 4 Decay.
+    struct DattorroReverb {
+        struct Line {
+            std::vector<float> d;
+            int at = 0;
+            int size() const { return int(d.size()); }
+            void step() { at = at + 1 < size() ? at + 1 : 0; }
+            float back(int n) const { int r = at - n; return d[size_t(r < 0 ? r + size() : r)]; }
+            void put(float v) { d[size_t(at)] = v; step(); }
+        };
+        float inv = 0, value[11] {0.25f, 0.5f, 0.5f, 0.5f, 0.75f, 0.5f, 0.5f, 0.0f, 0.0f, 0.5f, 1.0f};
+        float g[4] {}, pre_lo = 0, pre_hi = 0, damp_lo = 0, damp_hi = 0, decay = 0;
+        float pre_s[2] {}, left_s[2] {}, right_s[2] {};
+        int predelay = 1, tap[14] {};
+        Line pre, in[4], ap1l, ap2l, dl1, dl2, ap1r, ap2r, dr1, dr2;
+        void prepare(float rate, bool buffers);
+        void set(unsigned n, float v);
+        // `out` the part's own output (the wet sound at its Mix 1).
+        void process(const float* l, const float* r, float* out_l, float* out_r, unsigned n, bool start);
+    };
     std::array<Fx, count> fxs {};
     VintageFlanger flanger;
     VintageChorus chorus;
+    DattorroReverb reverb;
+    std::vector<float> wet[2]; // the reverb's output, a 64-frame call at most
     bool buffers = true;
     float rate = 44100, bpm = 120, smooth = 0;
     unsigned frames25 = 1102, frames10 = 441, phase64 = 0;

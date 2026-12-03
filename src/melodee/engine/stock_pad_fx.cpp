@@ -53,7 +53,7 @@ PadFxBank::PadFxBank(bool buffers) : buffers(buffers) { set_values(defaults()); 
 
 bool PadFxBank::decoded(unsigned fx) {
     switch (fx) {
-    case Chorus: case Flanger: case Comb: case LpFilter: case HpFilter: case BpFilter: case RingMod: case LoFi: case BeatRepeat:
+    case Reverb: case Chorus: case Flanger: case Comb: case LpFilter: case HpFilter: case BpFilter: case RingMod: case LoFi: case BeatRepeat:
     case RevStepper: case Delay:
         return true;
     default: return false;
@@ -89,6 +89,8 @@ void PadFxBank::prepare(float r) {
     for (unsigned n = 0; n < count; ++n) set_value(n, 0, fxs[n].value[0]);
     flanger.prepare(rate);
     chorus.prepare(rate);
+    reverb.prepare(rate, buffers);
+    for (auto& w : wet) w.assign(buffers ? block : 0, 0.0f);
     tempo_lengths();
 }
 
@@ -126,6 +128,7 @@ void PadFxBank::set_value(unsigned fx, unsigned n, float v) {
     if (fx == BeatRepeat) f.res = damping(f.value[2]);
     if (fx == Flanger) flanger.set(n, v);
     if (fx == Chorus) chorus.set(n == 2 ? 3 : n, v); // K3 is its Feedback, 2 its Mix
+    if (fx == Reverb) reverb.set(n == 0 ? 0 : n == 1 ? 4 : 3, v); // Pre-Delay, Decay, Diffusion
     tempo_lengths();
 }
 
@@ -172,7 +175,7 @@ void PadFxBank::process(float* l, float* r, unsigned frames) {
         for (unsigned fx = 0; fx < count; ++fx) {
             if (!decoded(fx)) continue;
             auto& f = fxs[fx];
-            if (fx == Flanger || fx == Chorus) { // the AIR parts: whole 64-frame calls in the stock app, so changes wait for the next
+            if (fx == Flanger || fx == Chorus || fx == Reverb) { // the AIR parts: whole 64-frame calls in the stock app, so changes wait for the next
                 if (start) f.live = f.on || f.mix.cur > 0;
                 if (f.live) run_air(fx, l, r, n, start);
                 continue;
@@ -219,10 +222,21 @@ void PadFxBank::run(unsigned fx, float* l, float* r, unsigned n) {
     }
 }
 
-// The AIR parts (PadControlledH3Wrapper), a 64-frame call at a time: the part's Mix (Flanger, Chorus) set to the amount's target,
+// The AIR parts (PadControlledH3Wrapper), a 64-frame call at a time. Flanger and Chorus: the part's Mix set to the amount's target,
 // the amount and the mix glided by the call (the mix only to tell when the effect stops), then the part.
 void PadFxBank::run_air(unsigned fx, float* l, float* r, unsigned n, bool start) {
     auto& f = fxs[fx];
+    if (fx == Reverb) { // the wet sound added to the sound by amount x mix, both gliding a frame
+        reverb.process(l, r, wet[0].data(), wet[1].data(), n, start);
+        for (unsigned i = 0; i < n; ++i) {
+            glide(f.amount.cur, f.amount.target, f.amount.step);
+            glide(f.mix.cur, f.mix.target, f.mix.step);
+            float g = f.mix.cur * f.amount.cur;
+            l[i] = fma(wet[0][i], g, l[i]);
+            r[i] = fma(wet[1][i], g, r[i]);
+        }
+        return;
+    }
     if (start) {
         auto ramp = [&](Ramp& g) {
             if (g.cur == g.target) return;
@@ -584,6 +598,113 @@ void PadFxBank::VintageChorus::process(float* l, float* r, unsigned n, bool star
         s[2] = fma(coef, u, s[2]);
         s[3] = fma(coef, s[2], s[3]);
         line[size_t(at)] = s[3];
+    }
+}
+
+// Reverb (Air::H3M::DattorroReverbSimplified, prepare 0x40ccf90, setParameter 0x40ce500, process 0x40cb4c0 in the stock
+// app): Dattorro's plate. The sides' mean through a pre-delay (1 + (0.25 s - 1) x Pre-Delay frames), a low pass at
+// 1000 x 20^v Hz less one at 20 x 50^v Hz (v 0.5), four all-passes (0.76 / 0.666 + 0.2 (Diffusion - 0.5)), then the
+// two-sided tank: an all-pass (0.707 + 0.1 (d - 0.5)), a delay, the same two filters, x decay, an all-pass (0.571 + ...),
+// a delay, each side fed the other's end x decay (0.01 + 0.989 v (2 - v)); out seven taps a side as Dattorro's,
+// mixed across by 1 - Stereo Width (0.5), x 0.25. Lengths are Dattorro's at 29761 Hz scaled to the rate.
+void PadFxBank::DattorroReverb::prepare(float rate, bool buffers) {
+    inv = 1.0f / rate;
+    auto size = [&](Line& l, int n) { l.d.assign(buffers ? size_t(n) : 0, 0.0f); l.at = 0; };
+    size(pre, int(unsigned(rate * 0.25f)));
+    static const float seconds[12] {0.00477134482935071f, 0.0035953090991824865f, 0.012734786607325077f,
+                                    0.009307482279837132f, 0.02257988601922989f, 0.06048183515667915f,
+                                    0.14962534606456757f, 0.12499579042196274f, 0.030509725213050842f,
+                                    0.0892443060874939f, 0.14169549942016602f, 0.10628002882003784f};
+    Line* lines[12] {&in[0], &in[1], &in[2], &in[3], &ap1l, &ap2l, &dl1, &dl2, &ap1r, &ap2r, &dr1, &dr2};
+    for (unsigned k = 0; k < 12; ++k) size(*lines[k], int(rate * seconds[k]));
+    static const float taps[14] {0.00893787108361721f, 0.09992942959070206f, 0.0642787516117096f, 0.06706763803958893f,
+                                 0.06686603277921677f, 0.006283390801399946f, 0.035818688571453094f,
+                                 0.011861160397529602f, 0.12187089771032333f, 0.041262052953243256f,
+                                 0.08981552720069885f, 0.07093175500631332f, 0.011256341822445393f,
+                                 0.0040657236240804195f};
+    for (unsigned k = 0; k < 14; ++k) tap[k] = int(taps[k] * rate);
+    for (unsigned k = 0; k < 2; ++k) pre_s[k] = left_s[k] = right_s[k] = 0;
+    for (unsigned k = 0; k < 11; ++k) set(k, value[k]);
+}
+
+void PadFxBank::DattorroReverb::set(unsigned n, float v) {
+    if (n >= 11) return;
+    value[n] = v;
+    // a one-pole's coefficient for Hz: w (2 pi + 17.7 w (w - 1)), w = Hz / rate
+    auto coef = [&](float hz) { float w = hz * inv; return w * fma(w - 1.0f, w * 17.7f, 6.2831855f); };
+    auto low = [&](float x) { return float(std::exp(double(x * 3.912023067474365f))) * 20.0f; };    // 20..1000 Hz
+    auto high = [&](float x) { return float(std::exp(double(x * 2.995732307434082f))) * 1000.0f; }; // 1000..20000 Hz
+    switch (n) {
+    case 0: predelay = int(fma(float(pre.size() - 1), v, 1.0f)); break;
+    case 1: pre_lo = coef(low(v)); break;
+    case 2: pre_hi = coef(high(v)); break;
+    case 3: {
+        static const float base[4] {0.76f, 0.666f, 0.707f, 0.571f}, span[4] {0.2f, 0.2f, 0.1f, 0.1f};
+        for (unsigned k = 0; k < 4; ++k) g[k] = fma(span[k], v - 0.5f, base[k]);
+        break;
+    }
+    case 5: damp_lo = coef(low(v)); break;
+    case 6: damp_hi = coef(high(v)); break;
+    default: break;
+    }
+}
+
+void PadFxBank::DattorroReverb::process(const float* l, const float* r, float* out_l, float* out_r, unsigned n,
+                                        bool start) {
+    if (start) decay = fma(2.0f - value[4], value[4] * 0.989f, 0.01f);
+    const float side = 1.0f - value[9];
+    // the tank's all-passes, a frame short of their line (Modulation Amount 0)
+    auto ap_in = [](Line& a, float x, float c) { // fed x + d c, out d - that x c
+        float d = a.back(a.size() - 1), v = fma(d, c, x);
+        a.put(v);
+        return fma(-v, c, d);
+    };
+    auto ap_out = [](Line& a, float x, float c) { // fed x - d c, out d + that x c
+        float d = a.back(a.size() - 1), v = fma(-d, c, x);
+        a.put(v);
+        return fma(v, c, d);
+    };
+    // a delay, then the low pass less the low pass of that, x decay
+    auto damp = [&](Line& d, float x, float* s) {
+        d.put(x);
+        float o = d.back(d.size());
+        float hi = fma(damp_hi, o - s[1], s[1]), lo = fma(damp_lo, hi - s[0], s[0]);
+        s[0] = lo;
+        s[1] = hi;
+        return (hi - lo) * decay;
+    };
+    for (unsigned i = 0; i < n; ++i) {
+        float xl = l[i], xr = r[i];
+        pre.put((xl + xr) * 0.5f);
+        float p = pre.back(predelay);
+        float hi = fma(pre_hi, p - pre_s[1], pre_s[1]), lo = fma(pre_lo, hi - pre_s[0], pre_s[0]);
+        pre_s[0] = lo;
+        pre_s[1] = hi;
+        float x = hi - lo;
+        for (unsigned k = 0; k < 4; ++k) {
+            float c = g[k < 2 ? 0 : 1], d = in[k].back(in[k].size()), v = fma(-d, c, x);
+            in[k].put(v);
+            x = fma(v, c, d);
+        }
+        float end_r = dr2.back(dr2.size() - 1), end_l = dl2.back(dl2.size() - 1);
+        float to_l = fma(decay, end_r, x), to_r = fma(decay, end_l, x);
+        dl2.put(ap_out(ap2l, damp(dl1, ap_in(ap1l, to_l, g[2]), left_s), g[3]));
+        dr2.put(ap_out(ap2r, damp(dr1, ap_in(ap1r, to_r, g[2]), right_s), g[3]));
+        float a = dr1.back(tap[0]) + dr1.back(tap[1]);
+        a = a - ap2r.back(tap[2]);
+        a = a + dr2.back(tap[3]);
+        a = a - dl1.back(tap[4]);
+        a = a - ap2l.back(tap[5]);
+        a = a - dl2.back(tap[6]);
+        float b = dl1.back(tap[7]) + dl1.back(tap[8]);
+        b = b - ap2l.back(tap[9]);
+        b = b + dl2.back(tap[10]);
+        b = b - dr1.back(tap[11]);
+        b = b - ap2r.back(tap[12]);
+        b = b - dr2.back(tap[13]);
+        // the part's Mix 1: the sound plus (wet - sound), as its own rounding gives it
+        out_l[i] = fma(1.0f, fma(fma(b, side, a), 0.25f, -xl), xl);
+        out_r[i] = fma(1.0f, fma(fma(a, side, b), 0.25f, -xr), xr);
     }
 }
 
