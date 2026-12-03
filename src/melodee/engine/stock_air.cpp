@@ -1858,14 +1858,199 @@ void StereoReverb::process(float* l, float* r, unsigned n, bool start, bool end)
 
 // The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
 // plays it, on the stock app's 64-frame grid.
+// Multi-Chorus (Air::H3M::MultiChorus, ctor 0x4103e40, setParameter 0x4103ef0, prepare 0x41041a0, process 0x4102c30
+// in the stock app). Rate as Ensemble's (0.01..10 Hz); Depth and PreDelay 24 v^2 ms (PreDelay at least 1.01 frames);
+// Width w: the heads' sides pulled together by (1 - w) / 2; LowCut 20 x 50^v Hz through w(2 f / rate) (under 0.01:
+// w(5 / rate)); Mode: 2, 4 or 6 heads; LfoWave on: the shape p^2 (3 - 2 |p|) of the triangle p, off: |p|; Mix m: dry
+// (1 - m)(1 + 0.8284 m), wet 0.33 (m + 0.8284 m (1 - m))(1 - 0.293 Width). Each side + 1e-8 less its 2-pole low cut's
+// states goes x the line gain (gliding from 0 to 1 at prepare) into its line of int(0.055 rate) + 1 frames (written
+// downwards, its first four frames copied past the end at each wrap). Every 32 frames the triangle phase (-1..1) moves
+// by 64 Hz / rate; each head's speed is set to reach PreDelay + its depth x its shape in 32 frames (never forwards).
+// Heads 1, 2 (one a side) read at the phase p and (Mode 0) p + 2 o or (else) the inverse of p's shape; heads 3, 4 at
+// p + o, scaled by 0.5 (Mode 0) or 1; heads 5, 6 (Mode 2) at p + 2 o. Depths: Mode 1's first pair x 20 / 23, Mode 2's
+// second x 19 / 23, the third x 17 / 23; o 1 / 3, 0.4, 2 / 7 by Mode (0.5, 1, 1 with LfoWave off). A head reads
+// between frames as 2 (a + (f + 1/4)(b - a)), or past f 1/2 (1 - f) a + 1.5 b + (f - 1/2) c. The sums go through a
+// one-pole at 1.45, then out = dry x (the input less its low part) + its low part + wet x the sum spread by Width.
+// Width, the dry and wet gains and the line gain glide at 32 / rate of the way a frame (set a call; a new Mode or
+// LfoWave starts the wet gain at 0); Depth, PreDelay and LowCut at 32 x that every 32 frames.
 namespace {
-enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
+constexpr float mc_den = 0x1.5798eep-27f; // 1e-8, the stock app's 0x7a1b348
+float mc_shape(float p, bool wave) {
+    const float a = std::fabs(p);
+    return wave ? (p * p) * fma(-a, 2.0f, 3.0f) : a;
+}
+} // namespace
+
+void MultiChorus::reserve(float r) {
+    for (auto& v : line) v.reserve(std::size_t(int(r * 0x1.c28f5cp-5f)) + 5);
+}
+
+void MultiChorus::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    size = int(r * 0x1.c28f5cp-5f);
+    for (auto& v : line) v.assign(std::size_t(size) + 5, 0.0f);
+    at = 0;
+    for (int h = 0; h < 6; ++h) { read[h] = 100; frac[h] = 0; speed[h] = -1.0f; }
+    phase = 0;
+    count = 1;
+    k32 = k * 32.0f;
+    lc[0] = lc[1] = lc[2] = lc[3] = 0;
+    hs[0] = hs[1] = 0;
+    for (unsigned n = 0; n < 8; ++n) set(n, value[n]);
+    changed = true;
+    depth = depth_to; delay = delay_to; width = width_to; low = low_to; dry = dry_to; wet = wet_to;
+    mode_was = mode;
+    gain = 0;
+    wave_was = wave;
+}
+
+void MultiChorus::set(unsigned n, float v) {
+    if (n >= 8) return;
+    value[n] = v;
+    switch (n) {
+    case 0: {
+        float x = v - 0.5f;
+        float hz = v < 0.5f ? fma(x, 1.98f, 1.0f) : fma(fma(64.08f, x * x, 1.98f), x, 1.0f);
+        step = inv * 64.0f * hz;
+        return; // the stock app's Rate leaves the glides alone
+    }
+    case 1: depth_to = rate * 0x1.0624dep-10f * (24.0f * (v * v)); break;
+    case 2: delay_to = std::fmax(rate * 0x1.0624dep-10f * (24.0f * (v * v)), 0x1.028f5cp+0f); break;
+    case 3: width_to = (1.0f - v) * 0.5f; set(7, value[7]); break;
+    case 4: {
+        float f = 5.0f; // under 0.01: 5 (the stock app's 2 f left out there)
+        if (v >= 0x1.47ae14p-7f) { f = expf_(v * 0x1.f4bd2cp+1f) * 20.0f; f = f + f; }
+        low_to = one_pole(f * inv);
+        break;
+    }
+    case 5: {
+        mode = choice(v, 2);
+        const float lo = mode == 0 ? 0x1.555556p-2f : mode == 1 ? 0x1.99999ap-2f : 0x1.24924ap-2f;
+        const float hi = mode == 0 ? 0.5f : 1.0f;
+        inner = hi;
+        offset = wave ? lo : hi;
+        break;
+    }
+    case 6: wave = choice(v, 1) != 0; set(5, value[5]); break;
+    default: {
+        const float a = v * 0x1.a8240cp-1f, b = 1.0f - v;
+        dry_to = fma(a, b, b);
+        wet_to = fma(a, b, v) * 0x1.51eb86p-2f * fma(-value[3], 0x1.2c0832p-2f, 1.0f);
+        break;
+    }
+    }
+    changed = true;
+}
+
+void MultiChorus::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        bool glide = changed;
+        if (mode != mode_was || wave != wave_was) { mode_was = mode; wave_was = wave; wet = 0; glide = true; }
+        if (glide) {
+            constexpr float eps = 0x1.0c6f7ap-20f; // 1e-6, the stock app's 0x7a1b338
+            bool any = false;
+            auto aim = [&](float& cur, float target, float& st) {
+                st = (target - cur) * k;
+                if (std::fabs(st) < eps) { st = 0; cur = target; }
+                else any = true;
+            };
+            aim(gain, 1.0f, gain_step);
+            aim(width, width_to, width_step);
+            aim(dry, dry_to, dry_step);
+            aim(wet, wet_to, wet_step);
+            gliding = changed = any;
+        } else gliding = false;
+    }
+    const float base = wave ? 0.0f : rate * 0x1.47ae14p-8f; // LfoWave off, Mode 1: the second pair's delay
+    const int len = size + 1;
+    auto dist = [&](int h) { const int d = read[h] - at; return d > 0 ? float(d) : float(d + len); };
+    auto speed_to = [&](int h, float x) { speed[h] = std::fmin(fma(x - dist(h), 0.03125f, -1.0f), 0.0f); };
+    auto head = [&](int h) {
+        const std::vector<float>& v = line[h & 1];
+        float f = frac[h] + speed[h];
+        while (f < 0.0f) { f += 1.0f; if (--read[h] < 0) read[h] = size; }
+        frac[h] = f;
+        const std::size_t i = std::size_t(read[h]);
+        const float a = v[i], b = v[i + 1];
+        if (f > 0.5f) return fma(1.0f - f, a, fma(b, 1.5f, (f - 0.5f) * v[i + 2]));
+        const float y = fma(f + 0.25f, b - a, a);
+        return y + y;
+    };
+    for (unsigned i = 0; i < n; ++i) {
+        if (gliding) { gain += gain_step; dry += dry_step; wet += wet_step; width += width_step; }
+        if (--count == 0) {
+            count = 32;
+            depth = fma(k32, depth_to - depth, depth);
+            delay = fma(k32, delay_to - delay, delay);
+            low = fma(k32, low_to - low, low);
+            float p = phase + step;
+            if (p > 1.0f) p -= 2.0f;
+            phase = p;
+            const float s0 = mc_shape(p, wave);
+            const float d0 = wave && mode == 1 ? depth * 0x1.bd37a6p-1f : depth;
+            speed_to(0, fma(d0, s0, delay - frac[0]));
+            const float p2 = fma(offset, 2.0f, p);
+            const float q2 = p2 > 1.0f ? p2 - 2.0f : p2;
+            const float s1 = mode != 0 ? 1.0f - s0 : mc_shape(q2, wave);
+            speed_to(1, fma(s1, d0, delay - frac[1]));
+            float p3 = p + offset;
+            if (p3 > 1.0f) p3 -= 2.0f;
+            const float s3 = mc_shape(p3, wave);
+            float d1 = depth, at3 = delay;
+            if (wave && mode == 2) d1 = depth * 0x1.a6f4dep-1f;
+            if (!wave && mode == 1) at3 = fma(delay, 0.5f, base);
+            const float m2 = d1 * s3, m3 = mode == 0 ? m2 : (1.0f - s3) * d1;
+            speed_to(2, (at3 - frac[2]) + m2);
+            speed_to(3, (at3 - frac[3]) + m3);
+            const float s2 = mc_shape(q2, wave), d2 = depth * 0x1.7a6f4ep-1f;
+            speed_to(4, fma(s2, d2, delay - frac[4]));
+            speed_to(5, fma(1.0f - s2, d2, delay - frac[5]));
+        }
+        // each side less its low cut's states into its line; the low cut's states run on the side as it came
+        const float xl = l[i], xr = r[i];
+        const float wl = xl + fma(-lc[1], 2.0f, mc_den - lc[0]);
+        line[0][std::size_t(at)] = wl * gain;
+        lc[1] = fma(low, wl, lc[1]);
+        lc[0] = fma(low, lc[1], lc[0]);
+        const float wr = xr + fma(-lc[3], 2.0f, mc_den - lc[2]);
+        line[1][std::size_t(at)] = gain * wr;
+        lc[3] = fma(low, wr, lc[3]);
+        lc[2] = fma(low, lc[3], lc[2]);
+        const float hl = xl - lc[0], hr = xr - lc[2];
+        if (--at < 0) {
+            at = size;
+            for (auto& v : line) for (int j = 0; j < 4; ++j) v[std::size_t(len + j)] = v[std::size_t(j)];
+        }
+        float sl = head(0);
+        float sr = head(1);
+        sl = fma(inner, head(2), sl);
+        sr = fma(inner, head(3), sr);
+        if (mode == 2) { sl = sl + head(4); sr = sr + head(5); }
+        hs[0] = fma(0x1.733334p+0f, (mc_den - hs[0]) + sl, hs[0]);
+        hs[1] = fma(0x1.733334p+0f, (mc_den - hs[1]) + sr, hs[1]);
+        const float diff = hs[0] - hs[1];
+        l[i] = fma(wet, fma(-width, diff, hs[0]), fma(dry, hl, lc[0]));
+        r[i] = fma(wet, fma(width, diff, hs[1]), fma(dry, hr, lc[2]));
+    }
+}
+
+namespace {
+enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
 bool is_reverb(unsigned fx) { return fx == KnobReverbSmall || fx == KnobReverbMedium || fx == KnobReverbLarge; }
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
 
-KnobAir::KnobAir() { delay.reserve(96000); spring.reserve(96000); diff.reserve(96000); reverb.reserve(96000); prepare(96000); prepare(44100); }
+// The lines are made and written once here at 96 kHz, so that picking an effect on the audio thread later only clears
+// memory already in use (a first write of new pages there took longer than a block).
+KnobAir::KnobAir() {
+    delay.reserve(96000); spring.reserve(96000); diff.reserve(96000); reverb.reserve(96000); chorus.reserve(96000);
+    delay.prepare(96000); spring.prepare(96000); diff.prepare(96000); reverb.prepare(96000);
+    prepare(96000); prepare(44100);
+}
 
 void KnobAir::prepare(float r) {
     rate = r;
@@ -1873,6 +2058,7 @@ void KnobAir::prepare(float r) {
     phaser.prepare(r);
     tube.prepare(r);
     ensemble.prepare(r);
+    chorus.prepare(r);
     gate.prepare(r);
     clipper.prepare(r);
     bp.prepare(r);
@@ -1904,6 +2090,9 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobEnsemble) {
         for (unsigned n = 0; n < 6 && n < count; ++n) ensemble.value[n] = values[n];
         ensemble.prepare(rate);
+    } else if (fx == KnobMultiChorus) {
+        for (unsigned n = 0; n < 8 && n < count; ++n) chorus.value[n] = values[n];
+        chorus.prepare(rate);
     } else if (fx == KnobNoiseGate) {
         for (unsigned n = 0; n < 7 && n < count; ++n) gate.value[n] = values[n];
         gate.prepare(rate);
@@ -1936,6 +2125,7 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobPhaser) phaser.set(n, v);
     else if (fx == KnobTubeDrive) tube.set(n, v);
     else if (fx == KnobEnsemble) ensemble.set(n, v);
+    else if (fx == KnobMultiChorus) chorus.set(n, v);
     else if (fx == KnobNoiseGate) gate.set(n, v);
     else if (fx == KnobSoftClipper) clipper.set(n, v);
     else if (fx == KnobBPFilter) bp.set(n, v);
@@ -1956,6 +2146,7 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobPhaser) phaser.process(l + at, r + at, m, start, end);
         else if (fx == KnobTubeDrive) tube.process(l + at, r + at, m, start);
         else if (fx == KnobEnsemble) ensemble.process(l + at, r + at, m, start);
+        else if (fx == KnobMultiChorus) chorus.process(l + at, r + at, m, start);
         else if (fx == KnobSoftClipper) clipper.process(l + at, r + at, m, start);
         else if (fx == KnobBPFilter) bp.process(l + at, r + at, m, start);
         else if (fx == KnobDelay) delay.process(l + at, r + at, m, start, end);

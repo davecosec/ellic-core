@@ -320,8 +320,8 @@ public:
     // (dsp::master_clip), only the converter's clamp. Set once, before playing.
     void use_stock_output() { stock_output = true; }
     // A kit's pads as the stock MPC Sample app plays them (engine/stock_pad.h, SamplerEngine::set_stock()), and the
-    // stock app's Knob FX insert (Project::stock_knob) on each kit as it leaves its engine. For sample-purist's Purist;
-    // called once, before the first block is rendered.
+    // stock app's Knob FX insert (Project::stock_knob), one for the project, on the kits' pads routed to it. For
+    // sample-purist's Purist; called once, before the first block is rendered.
     void use_stock_pads();
     // The Compressor as the stock MPC Sample app's (engine/stock_comp.h) in place of `comp`, with the project's values
     // (Project::stock_comp; none in the file: as off). For sample-purist's Purist; called once, before the first block
@@ -510,13 +510,9 @@ private:
         Arp arp;
         NoteRepeat repeat;
         SamplerEngine sampler;
-        stock::Filter stock_knob;            // use_stock_pads(): the stock app's Knob FX filter (HP, LP or BP Filter) on the kit
-        Effect stock_knob_effect;            // use_stock_pads(): Melodee's stand-in for its other Knob FX effects
-        std::unique_ptr<stock::KnobAir> stock_knob_air; // use_stock_pads(): its AIR effects made from the stock app's code
-        uint32_t stock_knob_tail = 0;        // frames the AIR effect still runs after its pads went quiet
-        bool stock_knob_fed = false;         // a pad went into the insert this block
+        bool stock_knob_fed = false;         // a pad went into the stock app's Knob FX insert this block
         struct StockKnobBuffer { float l[block] {}, r[block] {}; };
-        std::unique_ptr<StockKnobBuffer> stock_knob_io; // use_stock_pads(): the pads through it, this block
+        std::unique_ptr<StockKnobBuffer> stock_knob_io; // use_stock_pads(): the kit's pads into the insert, this block
         MidiEngine midi; // silent: a MIDI track (docs/MIDI_TRACKS.md)
         PluginEngine plugin;             // a PLUGIN track: the rack's plug-in for `plugin_entry`
         uint8_t plugin_entry = no_plugin;
@@ -1057,6 +1053,16 @@ private:
     bool stock_pads = false;                // use_stock_pads()
     Project::StockKnob stock_knob {};       // the project's, under use_stock_pads()
     float stock_knob_rate = 0;              // the rate its filters were set for
+    // The insert, one for the project as the stock app's (on Submix 1): every kit's pads routed to it summed, then
+    // its filter (HP, LP or BP Filter), Melodee's stand-in for its other effects, or its AIR effect made from the stock
+    // app's code; the result joins the first kit track (stock_knob_home) before its chain.
+    stock::Filter stock_knob_filter;
+    Effect stock_knob_effect;
+    std::unique_ptr<stock::KnobAir> stock_knob_air;
+    std::unique_ptr<Slot::StockKnobBuffer> stock_knob_sum;
+    uint32_t stock_knob_tail = 0;           // frames the AIR effect still runs after its pads went quiet
+    int stock_knob_home = -1;               // the track its result joins this block (-1: no kit track)
+    void stock_knob_run(unsigned frames);   // the kits' pads summed and through it, before the tracks' chains
     uint16_t stock_knob_low = 0;            // a value's low 16 bits, until its high ones come
     void stock_knob_setup();                // its filters started (states cleared) and its effects set
     void stock_knob_apply();                // its values: the filters aim there, the effects take them

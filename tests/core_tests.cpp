@@ -12518,7 +12518,7 @@ void stock_pad_fx_effects() {
 // the insert in pieces of any size plays as in the stock app's 64-frame calls.
 void stock_knob_air() {
     using stock::KnobAir;
-    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && KnobAir::decoded(7) && KnobAir::decoded(1) && !KnobAir::decoded(9) && !KnobAir::decoded(2));
+    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && KnobAir::decoded(7) && KnobAir::decoded(1) && KnobAir::decoded(20) && !KnobAir::decoded(9) && !KnobAir::decoded(2));
     auto impulse = [](std::vector<float>& l, std::vector<float>& r) {
         l.assign(4096, 0.0f); r.assign(4096, 0.0f); l[0] = 1; r[1000] = 0.5f;
     };
@@ -12585,6 +12585,30 @@ void stock_knob_air() {
         for (size_t i = 0; i < l.size(); i += 64) dd.process(&l[i], &r[i], 64, true);
         CHECK(l[0] == 0.8399999737739563f && r[1000] == 0.4248875081539154f && l[299] == 0.00876228790730238f &&
               l[3000] == 0.001767555484548211f && r[4095] == -0.0001712100929580629f);
+    }
+    { // Multi-Chorus at Rate 0.25, PreDelay 0.63, Voices 0.13, Mix 0.76, and at Depth 0.8, Voices 1 (Air::H3M::MultiChorus run
+      // on the Mac); KnobAir in pieces of 100 frames plays the same
+        stock::MultiChorus c;
+        c.value[0] = 0.25f; c.value[2] = 0.63f; c.value[5] = 0.13f; c.value[7] = 0.76f;
+        c.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) c.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.3911004662513733f && r[1000] == 0.19555023312568665f && r[1500] == 0.05273766815662384f &&
+              r[1628] == 0.11533519625663757f && r[1631] == -0.004908157046884298f && l[4000] == 8.918016101233661e-05f);
+        stock::MultiChorus d;
+        d.value[1] = 0.8f; d.value[5] = 1;
+        d.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) d.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.7071001529693604f && r[1414] == 0.025452617555856705f && r[1657] == 0.07863503694534302f &&
+              r[1928] == -0.02396504394710064f && l[4000] == 6.0386784753063694e-05f);
+        KnobAir a;
+        const float v[8] {0.5f, 0.8f, 0.5f, 1, 0, 1, 1, 0.5f};
+        a.start(20, v, 8);
+        std::vector<float> l2, r2;
+        impulse(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(l2 == l && r2 == r);
     }
     { // Noise Gate at Threshold 0.9, Attack 0.3, Hold 0.05, Release 0.2, Depth 0.5 on a sine that stops (its code run on the Mac)
         stock::NoiseGate g; g.prepare(44100);

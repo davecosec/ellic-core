@@ -86,6 +86,29 @@ struct Ensemble {
     void process(float* l, float* r, unsigned n, bool start);
 };
 
+// AIR Multi-Chorus (Air::H3M::MultiChorus). Parameters: Rate, Depth, PreDelay, Width, LowCut, Mode (Voices: 2, 4 or
+// 6), LfoWave, Mix. Each side into its own line (55 ms) through a 2-pole low cut; two, four or six heads (each side's
+// own) read it at PreDelay plus Depth x an LFO shape (a smoothed triangle, or the triangle with LfoWave off), their
+// speeds set every 32 frames; the heads' sums through a one-pole at 1.45, spread by Width, under the dry sound.
+struct MultiChorus {
+    float rate = 44100, inv = 0, k = 0, k32 = 0;
+    float value[8] {0.5f, 0.5f, 0.5f, 1.0f, 0.0f, 0.5f, 1.0f, 0.5f};
+    int mode = 1, mode_was = 1, count = 1, size = 0, at = 0;
+    bool wave = true, wave_was = true, changed = false, gliding = false;
+    float depth_to = 0, delay_to = 0, width_to = 0, low_to = 0, dry_to = 1, wet_to = 0; // targets
+    float depth = 0, delay = 0, width = 0, low = 0, dry = 1, wet = 0, gain = 0;          // now
+    float gain_step = 0, width_step = 0, dry_step = 0, wet_step = 0;                   // call-wide
+    float phase = 0, step = 0, offset = 0.4f, inner = 1;
+    float lc[4] {}, hs[2] {};
+    int read[6] {};
+    float frac[6] {}, speed[6] {};
+    std::vector<float> line[2];
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
 // AIR Noise Gate (Air::H3M::NoiseGate). Parameters: Threshold, Attack, Hold, Release, Depth, Denoise Filter,
 // Denoise Threshold. The gain opens while the sides' mean level is above the threshold (then 6 dB lower until Hold
 // runs out), rising by a step a frame (Attack), falling by a factor (Release), never under Depth. The Denoise Filter
@@ -336,6 +359,7 @@ private:
     VintagePhaser phaser;
     TubeDrive tube;
     Ensemble ensemble;
+    MultiChorus chorus;
     NoiseGate gate;
     SoftClipper clipper;
     SaturationFilter bp;
