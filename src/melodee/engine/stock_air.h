@@ -68,6 +68,24 @@ struct TubeDrive {
     void process(float* l, float* r, unsigned n, bool start);
 };
 
+// AIR Ensemble (Air::H3M::Ensemble). Parameters: Rate, Depth, Delay, Shimmer, Width, Mix. One mono line of 50 ms fed
+// both sides' sum, read by three heads that follow three sine-and-triangle LFOs (their delays 1, 0.9 and 1.1 x Delay)
+// a step every 64 frames; out = the heads' sum +- Width x (first - second), plus the dry sound.
+struct Ensemble {
+    float rate = 44100, inv = 0, k = 0;
+    float value[6] {0.5f, 0.5f, 0.0f, 0.5f, 1.0f, 0.75f};
+    float step = 0, phase = 0;
+    float dry = 1, wet = 0, depth = 0, delay = 0, shimmer = 0, width = 0;           // now
+    float dry_to = 1, wet_to = 0, depth_to = 0, delay_to = 0, shimmer_to = 0, width_to = 0;
+    float dry_step = 0, wet_step = 0, width_step = 0;
+    float frac[3] {}, inc[3] {};
+    int read[3] {100, 100, 100}, at = 0, last = 0, count = 1;
+    std::vector<float> line;
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
 // The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
 // own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
 // the sound through; their caller plays Melodee's stand-in.
@@ -89,6 +107,7 @@ private:
     VintageFlanger flanger;
     VintagePhaser phaser;
     TubeDrive tube;
+    Ensemble ensemble;
 };
 
 } // namespace melodee::stock

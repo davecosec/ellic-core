@@ -363,13 +363,122 @@ void TubeDrive::process(float* l, float* r, unsigned n, bool start) {
     }
 }
 
+// Ensemble (Air::H3M::Ensemble, ctor 0x40e6e70, setParameter 0x40e6f00, prepare 0x40e7070, process 0x40e6670 in the
+// stock app). Rate: 1 + 1.98 (v - 0.5) Hz below 0.5, 1 + (v - 0.5)(1.98 + 64.08 (v - 0.5)^2) above; Depth and Delay
+// 24 v^2 ms; Shimmer 0.1 v; Width 1.5 v; Mix m: dry 1 - m^2, the line's input 0.3 m - 0.15 m^2. The line (int(0.05
+// rate) + 1 frames, written downwards) takes both sides' sum x that gain + 0.2 x the heads' sum. Every 64 frames the
+// LFO's triangle phase p (-1..1) moves by 128 Hz / rate; head n aims at Delay x (1, 0.9, 1.1) + Depth x (c_n + Shimmer
+// (1 + sin(k_n pi q)) + q (1 - |q|)) frames back (c 0.45, 0.4, 0.35; k 5, 6, 7; q = p, p moved by 0.64, by 1.27, kept
+// in -1..1), its speed set to reach it in 64 frames (held there when more than 64 away); each head reads between two
+// frames. Depth, Delay and Shimmer glide by 320 / rate of the way a step; Width, dry and the line's gain at 32 / rate a
+// frame (set a call).
+void Ensemble::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    last = int(r * 0.05f) - 1;
+    if (line.size() < std::size_t(last) + 2) line.resize(std::size_t(last) + 2);
+    std::fill(line.begin(), line.end(), 0.0f);
+    count = 1;
+    at = 0;
+    for (int& v : read) v = 100;
+    frac[0] = frac[1] = frac[2] = 0;
+    phase = 0;
+    for (unsigned n = 0; n < 6; ++n) set(n, value[n]);
+    dry = dry_to;
+    wet = 0;
+    depth = depth_to; delay = delay_to; shimmer = shimmer_to; width = width_to;
+}
+
+void Ensemble::set(unsigned n, float v) {
+    if (n >= 6) return;
+    value[n] = v;
+    switch (n) {
+    case 0: {
+        float x = v - 0.5f;
+        float hz = v < 0.5f ? fma(x, 1.98f, 1.0f) : fma(fma(64.08f, x * x, 1.98f), x, 1.0f);
+        step = inv * 128.0f * hz;
+        break;
+    }
+    case 1: depth_to = rate * 0.001f * (24.0f * (v * v)); break;
+    case 2: delay_to = fma(rate, 24.0f * (v * v), 1.0f) * 0.001f; break;
+    case 3: shimmer_to = v * 0.1f; break;
+    case 4: width_to = v * 1.5f; break;
+    default: {
+        float m2 = v * v;
+        dry_to = 1.0f - m2;
+        wet_to = fma(v, 0.3f, -(m2 * 0.15f));
+        break;
+    }
+    }
+}
+
+void Ensemble::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        auto glide = [&](float& cur, float target, float& st) {
+            st = (target - cur) * k;
+            if (std::fabs(st) < 1e-6f) { st = 0; cur = target; }
+        };
+        glide(width, width_to, width_step);
+        glide(dry, dry_to, dry_step);
+        glide(wet, wet_to, wet_step);
+    }
+    const int size = last + 1;
+    // a head's speed for the next 64 frames toward `want` frames back (held when more than 64 away)
+    auto aim = [&](unsigned h, float want, float mod) {
+        int d = read[h] - at;
+        if (d < 0) d += size;
+        float x = ((want - frac[h]) + mod) - float(d);
+        inc[h] = x > 64.0f ? 0.0f : fma(x, 0.015625f, -1.0f);
+    };
+    for (unsigned i = 0; i < n; ++i) {
+        dry += dry_step; wet += wet_step; width += width_step;
+        if (--count == 0) {
+            count = 64;
+            float p = phase + step;
+            const float g = k * 10.0f;
+            if (p > 1.0f) p -= 2.0f;
+            phase = p;
+            shimmer = fma(shimmer_to - shimmer, g, shimmer);
+            depth = fma(depth_to - depth, g, depth);
+            delay = fma(delay_to - delay, g, delay);
+            auto mod = [&](float q, float c, float kpi) {
+                float s = float(std::sin(double(q * kpi))) + 1.0f;
+                return fma(1.0f - std::fabs(q), q, fma(shimmer, s, c)) * depth;
+            };
+            aim(0, delay, mod(p, 0.45f, 15.707964f));
+            float q2 = p > 0.36f ? p - 1.36f : p + 0.64f;
+            aim(1, delay * 0.9f, mod(q2, 0.4f, 18.849556f));
+            float q3 = p > -0.27f ? p - 0.73f : p + 1.27f;
+            aim(2, delay * 1.1f, mod(q3, 0.35f, 21.99115f));
+        }
+        float tap[3];
+        for (unsigned h = 0; h < 3; ++h) {
+            const float a = line[std::size_t(read[h])], b = line[std::size_t(read[h]) + 1];
+            if (h < 2) tap[h] = fma(b - a, frac[h], a);
+            else { const float t = (b - a) * frac[h]; tap[h] = a + t; } // the third unfused, as the stock app's
+            float f = frac[h] + inc[h];
+            while (f < 0.0f) { f += 1.0f; if (--read[h] < 0) read[h] = last; }
+            frac[h] = f;
+        }
+        const float d12 = tap[0] - tap[1];
+        const float sum = (tap[2] + tap[0]) + tap[1];
+        const float xl = l[i], xr = r[i];
+        l[i] = fma(dry, xl, fma(width, d12, sum));
+        r[i] = fma(dry, xr, fma(-width, d12, sum));
+        if (--at < 0) { at = last; line[std::size_t(last) + 1] = line[0]; }
+        line[std::size_t(at)] = fma(wet, xl + xr, fma(sum, 0.2f, 1e-8f));
+    }
+}
+
 // The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
 // plays it, on the stock app's 64-frame grid.
 namespace {
-enum : unsigned { KnobTubeDrive = 17, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobTubeDrive = 17, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return fx == KnobTubeDrive || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
 
 KnobAir::KnobAir() { prepare(96000); prepare(44100); }
 
@@ -378,6 +487,7 @@ void KnobAir::prepare(float r) {
     flanger.prepare(r);
     phaser.prepare(r);
     tube.prepare(r);
+    ensemble.prepare(r);
     phase64 = 0;
 }
 
@@ -392,6 +502,9 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobTubeDrive) {
         for (unsigned n = 0; n < 4 && n < count; ++n) tube.value[n] = values[n];
         tube.prepare(rate);
+    } else if (fx == KnobEnsemble) {
+        for (unsigned n = 0; n < 6 && n < count; ++n) ensemble.value[n] = values[n];
+        ensemble.prepare(rate);
     }
     phase64 = 0;
 }
@@ -400,6 +513,7 @@ void KnobAir::set(unsigned n, float v) {
     if (fx == KnobFlanger) flanger.set(n, v);
     else if (fx == KnobPhaser) phaser.set(n, v);
     else if (fx == KnobTubeDrive) tube.set(n, v);
+    else if (fx == KnobEnsemble) ensemble.set(n, v);
 }
 
 void KnobAir::process(float* l, float* r, unsigned n) {
@@ -410,7 +524,8 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         const bool start = phase64 == 0, end = phase64 + m == block;
         if (fx == KnobFlanger) flanger.process(l + at, r + at, m, start);
         else if (fx == KnobPhaser) phaser.process(l + at, r + at, m, start, end);
-        else tube.process(l + at, r + at, m, start);
+        else if (fx == KnobTubeDrive) tube.process(l + at, r + at, m, start);
+        else ensemble.process(l + at, r + at, m, start);
         phase64 = end ? 0 : phase64 + m;
         at += m;
     }
