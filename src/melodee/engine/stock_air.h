@@ -143,6 +143,41 @@ struct SaturationFilter {
     float tick(Channel& c, float x) const;
 };
 
+// AIR Delay (Air::H3M::FinalDelay). Parameters: Time, Sync, L/R Ratio, Feedback, FdbkFilterFreq (Damp),
+// FdbkFilterReso, FdbkResoFreq, LowCut, Width, Mix. One interleaved line of 4 s a side; each side's head (Sync: a note
+// value at the tempo) through a one-pole low pass (Damp) and a peaking filter (Reso), a level follower holding the
+// fed-back sound under 0.7, then fed back into the line: crossed side to side at a ratio of 0.5, both sides from the
+// longer head otherwise. The wet sound narrowed by Width, high-passed (LowCut). A new time crossfades over 1 / 32 s.
+struct FinalDelay {
+    float rate = 44100, inv = 0, k = 0;
+    double bpm = 120, frames_per_beat = 22050; // the host's tempo, and frames a beat at it
+    float value[10] {0.44f, 1.0f, 0.5f, 0.4f, 1.0f, 0.0f, 0.5f, 0.0f, 1.0f, 0.5f};
+    bool sync = true, ratio_on = false;
+    int len = 0, at = 0;                                  // the line's length and the write place, in samples
+    int time_to[2] {}, time_new[2] {}, time[2] {};        // a side's head, in samples back (set, latched, now)
+    unsigned changes = 0, seen = 0;
+    float wet_to = 0, dry_to = 1, fb_value = 0, width_to = 0;
+    float wet = 0, dry = 1, fb = 0, width = 0, pos = 0, fade = 0;
+    float hp[2] {}, hp_c = 0, lp[2] {}, lp_c = 0, side_gain[2] {1, 1}, fb_scale = 1, level = 0, attack = 0, release = 0;
+    float peak_hz = 0, peak_a = 1;
+    float bq_to[5] {}, bq[5] {}, bq_k = 0, z[4] {};      // the peaking filter: b0 b1 b2 a1 a2, its states
+    // call-wide steps (set at a call's start)
+    float width_step = 0, dry_step = 0, wet_step = 0, fb_step = 0, fade_step = 0, pos_step = 0;
+    bool changing = false, ratio_now = false;
+    std::vector<float> line;
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void tempo(double bpm); // the host's tempo change
+    // `start`, `end`: the first and the last frames of one of the stock app's 64-frame calls.
+    void process(float* l, float* r, unsigned n, bool start, bool end);
+
+private:
+    void times();
+    void gains();
+    void design(bool reset);
+};
+
 // The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
 // own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
 // the sound through; their caller plays Melodee's stand-in.
@@ -152,15 +187,20 @@ public:
     static bool decoded(unsigned fx);
     KnobAir(); // sized for 96 kHz: no allocation after
     void prepare(float rate);
+    void tempo(double bpm); // the host's tempo (tempo-synced effects)
     // The effect and its values (count of them): the part set to them and its state cleared.
     void start(unsigned fx, const float* values, unsigned count);
     void set(unsigned n, float v);
     unsigned effect() const { return fx; }
     void process(float* l, float* r, unsigned n);
+    // A delay or reverb whose last block played above 1e-6 (the stock app's silence test, 0x40f6840): its echoes run on.
+    bool ringing() const { return ringing_; }
 
 private:
     unsigned fx = ~0u, phase64 = 0;
     float rate = 44100;
+    double bpm_ = 120;
+    bool ringing_ = false;
     VintageFlanger flanger;
     VintagePhaser phaser;
     TubeDrive tube;
@@ -168,6 +208,7 @@ private:
     NoiseGate gate;
     SoftClipper clipper;
     SaturationFilter bp;
+    FinalDelay delay;
 };
 
 } // namespace melodee::stock

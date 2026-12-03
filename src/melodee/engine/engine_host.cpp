@@ -3941,9 +3941,11 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
                 else slot.stock_knob_effect.process_silent(io.l, io.r, frames);
             }
             if (stock_knob.on && !stock_knob.bypass && slot.stock_knob_air && slot.stock_knob_air->effect() == stock_knob.fx) {
-                // the stock app's AIR effect: on while its pads play and for ten seconds after (and after it starts)
-                if (slot.stock_knob_fed) slot.stock_knob_tail = uint32_t(10.0f * stock_knob_rate);
+                // the stock app's AIR effect: on while its pads play and for ten seconds after (and after it starts);
+                // a delay or reverb also while its echoes still sound
+                if (slot.stock_knob_fed || slot.stock_knob_air->ringing()) slot.stock_knob_tail = uint32_t(10.0f * stock_knob_rate);
                 if (slot.stock_knob_tail) {
+                    slot.stock_knob_air->tempo(double(tempo) / 10.0);
                     slot.stock_knob_air->process(io.l, io.r, frames);
                     slot.stock_knob_tail = slot.stock_knob_tail > frames ? slot.stock_knob_tail - frames : 0;
                 }

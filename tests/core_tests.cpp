@@ -12514,11 +12514,11 @@ void stock_pad_fx_effects() {
 }
 
 // The Knob FX insert's AIR effects (engine/stock_air.h): Phaser at its defaults (Ninety) and at Tron, Feedback 0.7,
-// Tube Drive, Ensemble and Noise Gate, an impulse each side, the frames as the stock app's parts give them (their code run on the Mac);
+// Tube Drive, Ensemble, Delay and Noise Gate, an impulse each side, the frames as the stock app's parts give them (their code run on the Mac);
 // the insert in pieces of any size plays as in the stock app's 64-frame calls.
 void stock_knob_air() {
     using stock::KnobAir;
-    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && !KnobAir::decoded(9) && !KnobAir::decoded(0));
+    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && !KnobAir::decoded(9) && !KnobAir::decoded(1));
     auto impulse = [](std::vector<float>& l, std::vector<float>& r) {
         l.assign(4096, 0.0f); r.assign(4096, 0.0f); l[0] = 1; r[1000] = 0.5f;
     };
@@ -12549,6 +12549,24 @@ void stock_knob_air() {
         for (size_t i = 0; i < l.size(); i += 64) e.process(&l[i], &r[i], 64, true);
         CHECK(l[0] == 0.43748903274536133f && r[0] == 0 && l[1052] == 0.036244846880435944f && r[1052] == 0.03624486178159714f &&
               l[1104] == 0.004826992284506559f && r[1000] == 0.21478921175003052f && l[3000] == 8.063897780630214e-07f);
+    }
+    { // Delay with Sync off, Time 0.1 (903 frames), Feedback 0.5, Reso 0.4 at 0.3, Low Cut 0.2, Width 0.7, Mix 0.6
+      // (Air::H3M::FinalDelay run on the Mac); KnobAir in pieces of 100 frames plays the same
+        stock::FinalDelay d; d.value[1] = 0; d.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.1f}, {3, 0.5f}, {5, 0.4f}, {6, 0.3f}, {7, 0.2f}, {8, 0.7f}, {9, 0.6f}}) d.set(n, v);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) d.process(&l[i], &r[i], 64, true, true);
+        CHECK(l[0] == 0.9997387528419495f && l[1] == 0 && r[1000] == 0.40557703375816345f && r[1903] == 0.02577589638531208f &&
+              l[1903] == 0.20123976469039917f && l[1910] == 0.001854627626016736f && r[2808] == 0.0030776436906307936f &&
+              l[4000] == -2.0030916857649572e-05f);
+        KnobAir a; a.tempo(120);
+        float v[10] {0.44f, 0, 0.5f, 0.4f, 1, 0, 0.5f, 0, 1, 0.5f};
+        a.start(0, v, 10);
+        for (auto [n, x] : {std::pair<unsigned, float>{0, 0.1f}, {3, 0.5f}, {5, 0.4f}, {6, 0.3f}, {7, 0.2f}, {8, 0.7f}, {9, 0.6f}}) a.set(n, x);
+        std::vector<float> l2, r2;
+        impulse(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(l2 == l && r2 == r);
     }
     { // Noise Gate at Threshold 0.9, Attack 0.3, Hold 0.05, Release 0.2, Depth 0.5 on a sine that stops (its code run on the Mac)
         stock::NoiseGate g; g.prepare(44100);

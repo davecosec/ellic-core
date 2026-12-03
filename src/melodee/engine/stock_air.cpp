@@ -792,15 +792,226 @@ void SaturationFilter::process(float* l, float* r, unsigned n, bool start) {
     }
 }
 
+// Delay (Air::H3M::FinalDelay, ctor 0x40eaf00, setParameter 0x40eb260, prepare 0x40eb6e0, process 0x40e9fb0, tempo
+// change 0x40eada0, its peaking filter 0x4242c70 and 0x4243be0 in the stock app). Times in samples of the interleaved
+// line (two a frame): Sync's note values are a list of 20 from 1/32 to 8/4 (`notes`, in eighths), else 1 + 3999 v^2
+// as rate / 2000 a unit (2 s at most); the line holds 4 s. L/R Ratio away from 0.5 shortens one side to 0.5 .. 1 of the
+// time and feeds both sides from the longer; at 0.5 the heads read across (L from R, R from L one frame later).
+namespace {
+constexpr float notes[20] {0.25f, 0x1.555556p-2f, 0.375f, 0.5f, 0x1.555556p-1f, 0.75f, 1.0f, 0x1.555556p+0f, 1.5f, 2.0f,
+                           0x1.555556p+1f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 10.0f, 12.0f, 16.0f};
+int twice(float t) { return 2 * int(t); }
+} // namespace
+
+void FinalDelay::reserve(float r) { line.reserve(std::size_t(2 * int(r * 4.0f))); }
+
+void FinalDelay::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    {
+        const double per_frame = bpm * 0x1.1111111111111p-6 / double(rate);
+        frames_per_beat = per_frame == 0 ? 0 : 1.0 / per_frame;
+    }
+    hp[0] = hp[1] = lp[0] = lp[1] = 0;
+    len = twice(r * 4.0f);
+    line.assign(std::size_t(len), 0.0f);
+    at = 0;
+    for (unsigned n = 0; n < 10; ++n) set(n, value[n]);
+    time_new[0] = time[0] = time_to[0];
+    time_new[1] = time[1] = time_to[1];
+    wet = wet_to;
+    dry = dry_to;
+    seen = 0;
+    fb = fb_value * fb_scale;
+    width = width_to;
+    changes = 0;
+    pos = fade = 0;
+    for (unsigned n = 0; n < 10; ++n) set(n, value[n]);
+    pos = 0;
+    level = 0;
+    time[0] = time_new[0];
+    time[1] = time_new[1];
+    attack = 1.0f - expf_(inv * -0x1.f3fffep+10f);
+    release = 1.0f - expf_(inv * -10.0f);
+    design(true);
+}
+
+// Frames a beat as the stock app's H3 settings keep it (beats a frame, bpm / 60 / rate, inverted).
+void FinalDelay::tempo(double b) {
+    bpm = b;
+    const double per_frame = bpm * 0x1.1111111111111p-6 / double(rate);
+    frames_per_beat = per_frame == 0 ? 0 : 1.0 / per_frame;
+    if (sync) times(); // the stock app's tempo change: the times again, the side gains as they were
+}
+
+// The heads' times (0x40eafc0), a change counted for the process to crossfade to.
+void FinalDelay::times() {
+    float t;
+    int w;
+    if (sync) {
+        t = float(frames_per_beat) * 0.5f * notes[choice(value[0], 19)];
+        w = twice(t);
+        if (len != 0) while (len < w) { t *= 0.5f; w = twice(t); }
+    } else {
+        t = rate * 0.0005f * fma(3999.0f, value[0] * value[0], 1.0f);
+        w = twice(t);
+    }
+    const float ratio = value[2];
+    int a, b;
+    if (ratio < 0.495f) { b = w - 1; a = twice(t * fma(ratio, 0x1.0295fap+0f, 0.5f)); }
+    else if (ratio <= 0.505f) { b = w - 1; a = w; }
+    else { b = twice(t * fma(-(ratio - 1.0f), 0x1.0295fap+0f, 0.5f)) - 1; a = w; }
+    time_to[0] = ratio_on ? a : b;
+    time_to[1] = b;
+    ++changes;
+}
+
+// The sides' gains at a ratio: the shorter side's echoes lowered by its share of Width x (1 - Feedback).
+void FinalDelay::gains() {
+    if (!ratio_on) { side_gain[0] = side_gain[1] = 1.0f; return; }
+    const float q = float(time_to[0]) / float(time_to[1]), s = (1.0f - fb_value) * value[8];
+    if (q < 1.0f) { side_gain[0] = 1.0f; side_gain[1] = fma(-(1.0f / q - 1.0f), s, 1.0f); }
+    else { side_gain[1] = 1.0f; side_gain[0] = fma(-(q - 1.0f), s, 1.0f); }
+}
+
+// The peaking filter at peak_hz, Q 0.8 and gain sqrt(peak_a) (RBJ's), gliding at w(10 / rate) a frame.
+void FinalDelay::design(bool reset) {
+    const float a = std::sqrt(peak_a), i = 1.0f / rate;
+    const float x = peak_hz * i * 6.2831855f;
+    const float sn = float(std::sin(double(x))), cs = float(std::cos(double(x)));
+    bq_k = one_pole(i * 10.0f);
+    const float alpha = sn * 0.5f / 0.8f, d = alpha / a;
+    const float e = 1.0f / (d + 1.0f), c = cs * e;
+    bq_to[0] = fma(a, alpha, 1.0f) * e;
+    bq_to[1] = -2.0f * c;
+    bq_to[2] = fma(-a, alpha, 1.0f) * e;
+    bq_to[3] = c * -2.0f;
+    bq_to[4] = (1.0f - d) * e;
+    if (reset) {
+        for (float& v : z) v = 0;
+        for (unsigned n = 0; n < 5; ++n) bq[n] = bq_to[n];
+    }
+}
+
+void FinalDelay::set(unsigned n, float v) {
+    if (n >= 10) return;
+    value[n] = v;
+    switch (n) {
+    case 0: times(); gains(); break;
+    case 1: sync = v > 0.5f; set(0, value[0]); break;
+    case 2: ratio_on = std::fabs(v - 0.5f) > 0.01f; set(0, value[0]); break;
+    case 3: fb_value = v; gains(); break;
+    case 4: lp_c = one_pole(expf_(v * 2.9957323f) * 1000.0f * inv); break;
+    case 5:
+        peak_a = fma(v * v, 3.0f, 1.0f);
+        design(false);
+        fb_scale = std::sqrt(1.0f / peak_a);
+        fb_scale *= std::sqrt(fb_scale);
+        break;
+    case 6: peak_hz = expf_(v * 4.6051702f) * 100.0f; design(false); break;
+    case 7: hp_c = one_pole(expf_(v * 3.9120231f) * 20.0f * inv); break;
+    case 8: width_to = (1.0f - v) * 0.5f; gains(); break;
+    default:
+        if (v <= 0.5f) { wet_to = (v + v) * (v + v); dry_to = 1.0f; }
+        else { const float d = fma(0.5f - v, 2.0f, 1.0f); wet_to = 1.0f; dry_to = d * d; }
+        break;
+    }
+}
+
+void FinalDelay::process(float* l, float* r, unsigned n, bool start, bool end) {
+    auto step = [&](float to, float& now) {
+        float s = (to - now) * k;
+        if (std::fabs(s) < 1e-6f) { s = 0; now = to; }
+        return s;
+    };
+    if (start) {
+        changing = changes != seen || pos != 0;
+        width_step = step(width_to, width);
+        dry_step = step(dry_to, dry);
+        wet_step = step(wet_to, wet);
+        fb_step = step(fb_value * fb_scale, fb);
+        fade_step = step(1.0f, fade);
+        ratio_now = ratio_on;
+        pos_step = k;
+        if (changing) {
+            if (fma(64.0f, k, pos) > 1.0f) pos_step = (1.0f - pos) / 64.0f;
+            if (pos == 0) { time_new[0] = time_to[0]; time_new[1] = time_to[1]; seen = changes; }
+        }
+    }
+    const int cross = ratio_now ? 0 : 1; // at a ratio of 0.5 the right head reads a sample on: the left side
+    auto back = [&](int d) { int i = at - d; return i < 0 ? i + len : i; };
+    for (unsigned f = 0; f < n; ++f) {
+        float yl, yr;
+        const float x0 = l[f], x1 = r[f];
+        if (changing) {
+            pos += pos_step;
+            const float ol = line[std::size_t(back(time[0]))], orr = line[std::size_t(back(time[1] - cross))];
+            const float nl = line[std::size_t(back(time_new[0]))], nr = line[std::size_t(back(time_new[1] - cross))];
+            lp[0] = fma(lp_c, fma(pos, nl - ol, ol) - lp[0], lp[0]);
+            lp[1] = fma(lp_c, (orr - lp[1]) + (nr - orr) * pos, lp[1]);
+        } else {
+            const float ol = line[std::size_t(back(time[0]))], orr = line[std::size_t(back(time[1] - cross))];
+            lp[0] = fma(lp_c, ol - lp[0], lp[0]);
+            lp[1] = fma(lp_c, orr - lp[1], lp[1]);
+        }
+        {   // the peaking filter (0x4243be0): its coefficients glide a step, then direct form II on each side
+            for (unsigned c = 0; c < 5; ++c) bq[c] = fma(bq_to[c] - bq[c], bq_k, bq[c]);
+            const float wl = lp[0] - fma(z[0], bq[3], z[1] * bq[4]);
+            yl = fma(wl, bq[0], fma(z[0], bq[1], bq[2] * z[1]));
+            const float wr = lp[1] - fma(bq[3], z[2], z[3] * bq[4]);
+            yr = fma(wr, bq[0], fma(z[2], bq[1], z[3] * bq[2]));
+            z[1] = z[0]; z[0] = wl; z[3] = z[2]; z[2] = wr;
+        }
+        const float lvl = std::fmax(std::fabs(yl) + 0.01f, std::fabs(yr));
+        level = lvl > level ? fma(attack, lvl - level, level) : fma(release, 0.69f - level, level);
+        if (level > 0.7f) { const float g = 0.7f / level; yl *= g; yr *= g; }
+        fade += fade_step;
+        float wl, wr;
+        if (ratio_now) { // both sides fed from the longer head
+            const float a = time[1] >= time[0] ? yr : yl;
+            const float b = time_new[0] <= time_new[1] ? yr : yl;
+            const float sel = changing ? fma(pos, b - a, a) : a;
+            wl = fma(fb, sel, x0);
+            wr = fma(fb, sel, x1);
+        } else {
+            wl = fma(fb, yl, x0);
+            wr = fma(fb, yr, x1);
+        }
+        line[std::size_t(at)] = fma(fade, wl, 1e-8f);
+        line[std::size_t(at) + 1] = fma(fade, wr, 1e-8f);
+        at += 2;
+        if (at == len) at = 0;
+        width += width_step;
+        fb += fb_step;
+        wet += wet_step;
+        dry += dry_step;
+        const float d = yl - yr;
+        const float sl = fma(-width, d, yl), sr = fma(width, d, yr);
+        hp[0] = fma(hp_c, sl - hp[0], hp[0]);
+        hp[1] = fma(hp_c, sr - hp[1], hp[1]);
+        const float hl = sl - hp[0], hr = sr - hp[1];
+        if (ratio_now) {
+            l[f] = fma(dry, x0, hl * side_gain[0] * wet);
+            r[f] = fma(dry, x1, side_gain[1] * wet * hr);
+        } else {
+            l[f] = fma(dry, x0, wet * hl);
+            r[f] = fma(dry, x1, hr * wet);
+        }
+    }
+    if (end && changing && pos > 0x1.fae148p-1f) { time[0] = time_new[0]; time[1] = time_new[1]; pos = 0; }
+}
+
 // The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
 // plays it, on the stock app's 64-frame grid.
 namespace {
-enum : unsigned { KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobDelay = 0, KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return fx == KnobDelay || fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
 
-KnobAir::KnobAir() { prepare(96000); prepare(44100); }
+KnobAir::KnobAir() { delay.reserve(96000); prepare(96000); prepare(44100); }
 
 void KnobAir::prepare(float r) {
     rate = r;
@@ -811,7 +1022,14 @@ void KnobAir::prepare(float r) {
     gate.prepare(r);
     clipper.prepare(r);
     bp.prepare(r);
+    if (fx == KnobDelay) delay.prepare(r); // its 4 s line only for the effect in use
     phase64 = 0;
+}
+
+void KnobAir::tempo(double bpm) {
+    if (bpm == bpm_) return;
+    bpm_ = bpm;
+    delay.tempo(bpm);
 }
 
 void KnobAir::start(unsigned f, const float* values, unsigned count) {
@@ -837,6 +1055,10 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobBPFilter) {
         for (unsigned n = 0; n < 7 && n < count; ++n) bp.value[n] = values[n];
         bp.prepare(rate);
+    } else if (fx == KnobDelay) {
+        for (unsigned n = 0; n < 10 && n < count; ++n) delay.value[n] = values[n];
+        delay.bpm = bpm_;
+        delay.prepare(rate);
     }
     phase64 = 0;
 }
@@ -849,9 +1071,11 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobNoiseGate) gate.set(n, v);
     else if (fx == KnobSoftClipper) clipper.set(n, v);
     else if (fx == KnobBPFilter) bp.set(n, v);
+    else if (fx == KnobDelay) delay.set(n, v);
 }
 
 void KnobAir::process(float* l, float* r, unsigned n) {
+    ringing_ = false;
     if (fx == ~0u) return;
     unsigned at = 0;
     while (at < n) {
@@ -863,10 +1087,13 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobEnsemble) ensemble.process(l + at, r + at, m, start);
         else if (fx == KnobSoftClipper) clipper.process(l + at, r + at, m, start);
         else if (fx == KnobBPFilter) bp.process(l + at, r + at, m, start);
+        else if (fx == KnobDelay) delay.process(l + at, r + at, m, start, end);
         else gate.process(l + at, r + at, m);
         phase64 = end ? 0 : phase64 + m;
         at += m;
     }
+    if (fx == KnobDelay)
+        for (unsigned f = 0; f < n && !ringing_; ++f) ringing_ = std::fabs(l[f]) > 1e-6f || std::fabs(r[f]) > 1e-6f;
 }
 
 } // namespace melodee::stock
