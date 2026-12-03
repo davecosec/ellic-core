@@ -98,6 +98,7 @@
 #include "melodee/engine/bounce.h"
 #include "melodee/engine/looper.h"
 #include "halfband_tests.h"
+#include <pthread.h>
 #include "tape_timeline_tests.h"
 #include <algorithm>
 #include <tuple>
@@ -12537,7 +12538,8 @@ void stock_song() {
     std::puts("stock song ok");
 }
 
-int main() {
+namespace {
+void run_all() {
     tape_timeline_tests();
     halfband_tests();
     xpj_document_round_trip();
@@ -12665,4 +12667,27 @@ int main() {
     sequenced_legato();
     audio_quality();
     std::puts("core ok");
+}
+
+// Many tests keep an EngineHost (over 4 MB) on the stack, some in lambdas
+// called from frames that hold another: more than Linux's default 8 MB main
+// stack. The suite runs on a thread with room for that instead.
+void* run_all_thread(void*) {
+    run_all();
+    return nullptr;
+}
+} // namespace
+
+int main() {
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, size_t(64) << 20);
+    pthread_t thread;
+    if (pthread_create(&thread, &attributes, run_all_thread, nullptr) != 0) {
+        std::fputs("cannot start the test thread\n", stderr);
+        return 1;
+    }
+    pthread_join(thread, nullptr);
+    pthread_attr_destroy(&attributes);
+    return 0;
 }
