@@ -12541,12 +12541,12 @@ void stock_pad_fx_effects() {
     }
 }
 
-// The Knob FX insert's Akai plug-ins (engine/stock_akai.h): Auto-Pan (DryWet 0.88, Rate 1), Auto-Wah, Bus
+// The Knob FX insert's Akai plug-ins (engine/stock_akai.h): Auto-Pan (DryWet 0.88, Rate 1), Auto-Wah, Tape Delay, Bus
 // Compressor and Sample Delay on impulses, the frames as the stock app's plug-ins and AkaiInsertEffect give them
 // (their code run on the Mac), one 64-frame block late (Sample Delay not); in pieces of 100 frames the same.
 void stock_knob_akai() {
     using stock::KnobAir;
-    CHECK(KnobAir::decoded(24) && KnobAir::decoded(23) && KnobAir::decoded(11) && KnobAir::decoded(3) && stock::KnobAkai::decoded(24) && !stock::KnobAkai::decoded(22));
+    CHECK(KnobAir::decoded(24) && KnobAir::decoded(23) && KnobAir::decoded(11) && KnobAir::decoded(3) && stock::KnobAkai::decoded(24) && stock::KnobAkai::decoded(2) && !stock::KnobAkai::decoded(22));
     for (unsigned piece : {64u, 100u}) {
         std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
         l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
@@ -12568,6 +12568,25 @@ void stock_knob_akai() {
         CHECK(l[63] == 0 && l[64] == 0.24108241498470306f && l[65] == 0.003784828120842576f && l[100] == 0.004003013484179974f &&
               r[1064] == 0.12054120749235153f && r[1070] == 0.002136797644197941f && l[3064] == 0.06018897891044617f &&
               r[3100] == -0.0007551566231995821f);
+    }
+    for (unsigned piece : {64u, 100u}) { // Tape Delay: Time 1/16 dotted-ish (0.1875 beats, 4134 frames at 120), Head2 0.5,
+        // Spread 0.88, WowFlut 0.13; Ramp 0.2 glides the time a frame, Ramp 0.63 steps it a block
+        for (float ramp : {0.2f, 0.63f}) {
+            std::vector<float> l(12288, 0.0f), r(12288, 0.0f);
+            l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+            KnobAir a; a.prepare(44100);
+            const float v[11] {0.76f, 0.5f, 1.0f, 0.5f, 0.0f, 0.0f, ramp, 0.88f, 1.0f, 0.5f, 0.13f};
+            a.start(2, v, 11);
+            for (size_t i = 0; i < l.size(); i += piece) a.process(&l[i], &r[i], unsigned(std::min<size_t>(piece, l.size() - i)));
+            if (ramp < 0.5f)
+                CHECK(l[63] == 0 && l[64] == 0.24000000953674316f && l[4198] == 0.04932306706905365f && l[4200] == 0.1743893325328827f &&
+                      l[7835] == 7.39639945095405e-05f && r[7835] == 4.88280818444764e-07f && l[8340] == 0.029863232746720314f &&
+                      l[11000] == -0.0014842000091448426f && r[11000] == 0.0014842000091448426f);
+            else
+                CHECK(l[64] == 0.24000000953674316f && l[4198] == 0.014772272668778896f && l[4200] == 0.1719605177640915f &&
+                      l[7835] == 7.434796134475619e-05f && r[7835] == 4.975713636667933e-07f && l[8340] == 0.06310665607452393f &&
+                      l[11000] == -0.001621438656002283f && r[11000] == 0.001621438656002283f);
+        }
     }
     { // Bus Compressor at the stock run's set values
         std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
@@ -12597,7 +12616,7 @@ void stock_knob_akai() {
 // the insert in pieces of any size plays as in the stock app's 64-frame calls.
 void stock_knob_air() {
     using stock::KnobAir;
-    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && KnobAir::decoded(7) && KnobAir::decoded(1) && KnobAir::decoded(20) && !KnobAir::decoded(9) && !KnobAir::decoded(2));
+    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && KnobAir::decoded(7) && KnobAir::decoded(1) && KnobAir::decoded(20) && !KnobAir::decoded(9) && KnobAir::decoded(2) && !KnobAir::decoded(27));
     auto impulse = [](std::vector<float>& l, std::vector<float>& r) {
         l.assign(4096, 0.0f); r.assign(4096, 0.0f); l[0] = 1; r[1000] = 0.5f;
     };

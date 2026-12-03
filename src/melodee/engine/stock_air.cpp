@@ -2636,6 +2636,7 @@ void KnobAir::tempo(double bpm) {
     delay.tempo(bpm);
     diff.tempo(bpm);
     pumper.tempo(bpm);
+    akai.tempo(bpm);
 }
 
 void KnobAir::position(double beats) {
