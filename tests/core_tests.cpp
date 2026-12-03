@@ -12380,7 +12380,8 @@ void stock_knob_fx_list() {
 // Pad FX's effects as the stock app plays them (engine/stock_pad_fx.h): what each was read to do.
 void stock_pad_fx_effects() {
     using stock::PadFxBank;
-    CHECK(PadFxBank::decoded(14) && PadFxBank::decoded(9) && PadFxBank::decoded(2) && !PadFxBank::decoded(15) && !PadFxBank::decoded(0));
+    CHECK(PadFxBank::decoded(14) && PadFxBank::decoded(9) && PadFxBank::decoded(2) && PadFxBank::decoded(1) && !PadFxBank::decoded(15) &&
+          !PadFxBank::decoded(0));
     auto run = [](PadFxBank& bank, std::vector<float>& l, std::vector<float>& r) {
         for (size_t at = 0; at < l.size(); at += 100) bank.process(&l[at], &r[at], unsigned(std::min<size_t>(100, l.size() - at)));
     };
@@ -12406,6 +12407,15 @@ void stock_pad_fx_effects() {
         run(bank, l, r);
         CHECK(l[0] == 0.5f && r[0] == 0 && l[12] == 0.439943999f && l[13] == 0.0644724444f && l[25] == 0.0771975443f &&
               r[25] == l[25] && l[3000] == 8.58908322e-08f);
+    }
+    { // Chorus at its defaults, amount 1: an impulse on the left as the stock app's VintageChorus gives it (run on the
+      // Mac): dry 1 - 0.29 x its Mix (still gliding from 0.5), the delayed sound on both sides about 81 frames on
+        PadFxBank bank; bank.prepare(44100); bank.set_amount(1, 1);
+        std::vector<float> l(4000), r(4000);
+        l[0] = 1;
+        run(bank, l, r);
+        CHECK(l[0] == 0.854894817f && r[0] == 0 && l[81] == 0.0616762415f && r[81] == l[81] && l[80] == 0.0464074947f &&
+              l[3000] == 3.82322662e-09f);
     }
     { // LoFi at full amount: Bitcrush 13 bits, a frame held 16 (Decimator 16.5); off, the sound as it comes
         PadFxBank bank; bank.prepare(44100); bank.set_amount(9, 1);

@@ -53,7 +53,7 @@ PadFxBank::PadFxBank(bool buffers) : buffers(buffers) { set_values(defaults()); 
 
 bool PadFxBank::decoded(unsigned fx) {
     switch (fx) {
-    case Flanger: case Comb: case LpFilter: case HpFilter: case BpFilter: case RingMod: case LoFi: case BeatRepeat:
+    case Chorus: case Flanger: case Comb: case LpFilter: case HpFilter: case BpFilter: case RingMod: case LoFi: case BeatRepeat:
     case RevStepper: case Delay:
         return true;
     default: return false;
@@ -88,6 +88,7 @@ void PadFxBank::prepare(float r) {
     lines(fxs[BeatRepeat], pow2_at_least(4.0 * rate));             // a beat at 30 BPM and what plays while it repeats
     for (unsigned n = 0; n < count; ++n) set_value(n, 0, fxs[n].value[0]);
     flanger.prepare(rate);
+    chorus.prepare(rate);
     tempo_lengths();
 }
 
@@ -124,6 +125,7 @@ void PadFxBank::set_value(unsigned fx, unsigned n, float v) {
     if (fx == LpFilter || fx == HpFilter || fx == BpFilter) f.res = damping(f.value[0]);
     if (fx == BeatRepeat) f.res = damping(f.value[2]);
     if (fx == Flanger) flanger.set(n, v);
+    if (fx == Chorus) chorus.set(n == 2 ? 3 : n, v); // K3 is its Feedback, 2 its Mix
     tempo_lengths();
 }
 
@@ -170,7 +172,7 @@ void PadFxBank::process(float* l, float* r, unsigned frames) {
         for (unsigned fx = 0; fx < count; ++fx) {
             if (!decoded(fx)) continue;
             auto& f = fxs[fx];
-            if (fx == Flanger) { // the AIR parts: whole 64-frame calls in the stock app, so changes wait for the next
+            if (fx == Flanger || fx == Chorus) { // the AIR parts: whole 64-frame calls in the stock app, so changes wait for the next
                 if (start) f.live = f.on || f.mix.cur > 0;
                 if (f.live) run_air(fx, l, r, n, start);
                 continue;
@@ -217,7 +219,7 @@ void PadFxBank::run(unsigned fx, float* l, float* r, unsigned n) {
     }
 }
 
-// The AIR parts (PadControlledH3Wrapper), a 64-frame call at a time: the part's Mix (Flanger) set to the amount's target,
+// The AIR parts (PadControlledH3Wrapper), a 64-frame call at a time: the part's Mix (Flanger, Chorus) set to the amount's target,
 // the amount and the mix glided by the call (the mix only to tell when the effect stops), then the part.
 void PadFxBank::run_air(unsigned fx, float* l, float* r, unsigned n, bool start) {
     auto& f = fxs[fx];
@@ -228,10 +230,12 @@ void PadFxBank::run_air(unsigned fx, float* l, float* r, unsigned n, bool start)
             if (g.step >= 0 ? g.cur > g.target : g.cur < g.target) g.cur = g.target;
         };
         if (fx == Flanger) flanger.set(4, f.amount.target);
+        if (fx == Chorus) chorus.set(2, f.amount.target);
         ramp(f.amount);
         ramp(f.mix);
     }
     if (fx == Flanger) flanger.process(l, r, n, start);
+    if (fx == Chorus) chorus.process(l, r, n, start);
 }
 
 // LoFi (PadControlledLoFi): Bitcrush 24 - 22 v bits and Decimator 1 + 31 v frames, both reached by the amount as
@@ -474,6 +478,112 @@ void PadFxBank::VintageFlanger::process(float* l, float* r, unsigned n, bool sta
         l[i] = fma(mix_cur, dl - x0, x0);
         r[i] = fma(mix_cur, dr - x1, x1);
         mix_cur += mix_step;
+    }
+}
+
+// Chorus (Air::H3M::VintageChorus, prepare 0x4159f40, setParameter 0x415a270, process 0x4159690 in the stock app): one
+// mono line fed both sides' sum through four one-pole low passes (with the feedback), read 1.75 ms plus 9.8 Depth^2 ms
+// x a triangle LFO at 0.4 + 2.8 Rate Hz bent by 0.1 t (t - 1) and smoothed at 200 / rate a frame, between four frames
+// (twice Catmull-Rom), times 0.455 + 0.045 x the LFO. Each side: dry x (1 - 0.29 Mix) + that x 0.2175 Mix (1 -
+// feedback), feedback 0.44 v (2 - v). Changed values glide by 32 / rate of the way a frame, the steps set once a call;
+// the delay's glide waits for another change when it is the only one within 0.1 + 0.001 x the delay.
+void PadFxBank::VintageChorus::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    k = inv * 32.0f;
+    for (unsigned n = 0; n < 4; ++n) set(n, value[n]);
+    for (float& v : s) v = 0;
+    phase = 0;
+    coef = rate > 64000.0f ? fma(inv, 33290.0f, 0.029f) : fma(inv, 19051.0f, 0.24f);
+    coef_lfo = inv * 200.0f;
+    length = int(rate * 0.012f);
+    line.assign(size_t(length) + 3, 0.0f);
+    changed = glide = false;
+    lfo = 0;
+    for (unsigned c = 0; c < 2; ++c) { dry[c] = dry_to[c]; wet[c] = wet_to[c]; }
+    at = 0;
+    base = rate * 0.00175f;
+    depth = depth_to;
+    feedback = feedback_to;
+}
+
+void PadFxBank::VintageChorus::set(unsigned n, float v) {
+    if (n >= 4) return;
+    value[n] = v;
+    switch (n) {
+    case 0: inc = (inv + inv) * fma(3.2f - 0.4f, v, 0.4f); return;
+    case 1: depth_to = (rate * 0.0098f) * (v * v); break;
+    case 3: feedback_to = (v * 0.44f) * (2.0f - v); [[fallthrough]];
+    default: { // Mix
+        float m = value[2];
+        wet_to[0] = wet_to[1] = (m * 0.2175f) * (1.0f - feedback_to);
+        dry_to[0] = dry_to[1] = fma(-m, 0.29f, 1.0f);
+        break;
+    }
+    }
+    changed = true;
+}
+
+void PadFxBank::VintageChorus::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        glide = false;
+        if (changed) {
+            bool any = false;
+            auto step = [&](float& cur, float to, float& st) {
+                st = (to - cur) * k;
+                if (std::fabs(st) < 1e-6f) { st = 0; cur = to; } else any = true;
+            };
+            for (unsigned c = 0; c < 2; ++c) step(dry[c], dry_to[c], dry_step[c]);
+            for (unsigned c = 0; c < 2; ++c) step(wet[c], wet_to[c], wet_step[c]);
+            step(feedback, feedback_to, feedback_step);
+            bool keep = any;
+            depth_step = (depth_to - depth) * k;
+            if (std::fabs(depth_step) < 1e-6f) { depth_step = 0; depth = depth_to; }
+            else if (fma(depth, 0.001f, 0.1f) < std::fabs(depth_to - depth)) keep = true;
+            changed = glide = keep;
+        }
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        int pos = at;
+        float p = phase + inc;
+        if (glide) {
+            depth += depth_step;
+            feedback += feedback_step;
+            for (unsigned c = 0; c < 2; ++c) { dry[c] += dry_step[c]; wet[c] += wet_step[c]; }
+        }
+        if (p > 2.0f) p -= 2.0f;
+        phase = p;
+        float tri = p > 1.0f ? 2.0f - p : p;
+        float x0 = l[i], x1 = r[i];
+        lfo = fma(coef_lfo, fma(tri - 1.0f, tri * 0.1f, tri - lfo), lfo);
+        float d = fma(lfo, depth, base);
+        float g = fma(lfo, 0.045f, 0.455f);
+        float t = d - std::trunc(d);
+        int back = int(d) + pos;
+        if (back - length >= 0) back -= length;
+        const float* y = &line[size_t(back)];
+        at = pos - 1;
+        float a = fma(y[0], 2.0f, fma(y[2], 4.0f, -y[3]));
+        a = fma(-y[1], 5.0f, a);
+        a = fma(t, fma(y[1] - y[2], 3.0f, y[3] - y[0]), a);
+        float o = fma(t, fma(t, a, y[2] - y[0]), y[1] + y[1]) * g;
+        if (at < 0) {
+            line[size_t(length) + 2] = line[2];
+            line[size_t(length) + 1] = line[1];
+            line[size_t(length)] = line[0];
+            at = length - 1;
+        }
+        l[i] = fma(dry[0], x0, o * wet[0]);
+        r[i] = fma(dry[1], x1, o * wet[1]);
+        float in = fma(feedback, o, ((1e-8f - s[0]) + x0) + x1);
+        float n0 = fma(coef, in, s[0]);
+        float n1 = fma(coef, n0 - s[1], s[1]);
+        float u = (s[1] - (s[2] + s[3])) + n1;
+        s[0] = n0;
+        s[1] = n1;
+        s[2] = fma(coef, u, s[2]);
+        s[3] = fma(coef, s[2], s[3]);
+        line[size_t(at)] = s[3];
     }
 }
 

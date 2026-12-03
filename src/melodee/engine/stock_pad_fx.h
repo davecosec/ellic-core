@@ -8,7 +8,8 @@
 // Pad FX's effects as the stock MPC Sample 1.4.0.8 app plays them (its "Trigger FX", the first insert on the Outputs
 // 1/2 track), for sample-purist's Purist (its docs/PLAN.md, phase 7c; reference/session-1/FINDINGS.md "Pad FX"). Read
 // from the stock app's machine code (classes PadControlledLoFi, ...LfoFilter, ...RingModulator, ...CombFilter,
-// ...Delay, ...RevStepper, ...BeatRepeat, and the AIR parts PadControlledH3Wrapper runs: Air::H3M::VintageFlanger)
+// ...Delay, ...RevStepper, ...BeatRepeat, and the AIR parts PadControlledH3Wrapper runs: Air::H3M::VintageFlanger,
+// ...VintageChorus)
 // and null-tested against its takes. Melodee does not use it:
 // EngineHost::use_stock_pad_fx() switches it on.
 //
@@ -36,9 +37,10 @@ public:
     // The pad's pressure 0..1; 0 lets the effect go.
     void set_amount(unsigned fx, float amount);
     bool active(unsigned fx) const { return fx < count && fxs[fx].on; }
-    // For tests: an LFO's phase (-1..1; Flanger's 0..1) or LoFi's hold count (frames, 0 or below) now.
+    // For tests: an LFO's phase (-1..1; Flanger's 0..1, Chorus's 0..2) or LoFi's hold count (frames, 0 or below) now.
     void set_phase(unsigned fx, float phase) {
         if (fx < count) fxs[fx].lfo.phase = fxs[fx].phase = phase;
+        if (fx == 1) chorus.phase = phase;
         if (fx == 2) flanger.phase = phase;
     }
     void process(float* left, float* right, unsigned frames);
@@ -101,8 +103,25 @@ private:
     void rev_stepper(Fx& f, float* l, float* r, unsigned n);
     void beat_repeat(Fx& f, float* l, float* r, unsigned n);
     void tempo_lengths();
+    // Chorus: the stock app's Air::H3M::VintageChorus. Its parameters 0..1: Rate, Depth, Mix, Feedback.
+    struct VintageChorus {
+        float rate = 44100, inv = 0, k = 0, coef = 0, coef_lfo = 0, base = 0;
+        float value[4] {0.5f, 0.5f, 0.5f, 0.0f};
+        float inc = 0, phase = 0, lfo = 0;
+        // gliding values and their targets: the delay's depth, the feedback, each side's dry and wet gain
+        float depth = 0, depth_to = 0, feedback = 0, feedback_to = 0, dry[2] {1, 1}, dry_to[2] {1, 1}, wet[2] {}, wet_to[2] {};
+        float depth_step = 0, feedback_step = 0, dry_step[2] {}, wet_step[2] {};
+        float s[4] {}; // the feedback path's four one-pole stages
+        bool changed = false, glide = false;
+        int length = 0, at = 0;
+        std::vector<float> line; // mono, written downwards
+        void prepare(float rate);
+        void set(unsigned n, float v);
+        void process(float* l, float* r, unsigned n, bool start);
+    };
     std::array<Fx, count> fxs {};
     VintageFlanger flanger;
+    VintageChorus chorus;
     bool buffers = true;
     float rate = 44100, bpm = 120, smooth = 0;
     unsigned frames25 = 1102, frames10 = 441, phase64 = 0;
