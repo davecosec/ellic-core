@@ -1237,7 +1237,7 @@ void KnobAir::prepare(float r) {
 }
 
 void KnobAir::tempo(double bpm) {
-    if (bpm == bpm_) return;
+    if (!(bpm > 0) || bpm == bpm_) return; // none yet: the last one stays
     bpm_ = bpm;
     delay.tempo(bpm);
 }
