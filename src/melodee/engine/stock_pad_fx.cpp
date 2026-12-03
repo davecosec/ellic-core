@@ -53,7 +53,7 @@ PadFxBank::PadFxBank(bool buffers) : buffers(buffers) { set_values(defaults()); 
 
 bool PadFxBank::decoded(unsigned fx) {
     switch (fx) {
-    case Reverb: case Chorus: case Flanger: case Comb: case LpFilter: case HpFilter: case BpFilter: case RingMod: case LoFi: case BeatRepeat:
+    case Phaser: case Reverb: case Chorus: case Flanger: case Comb: case LpFilter: case HpFilter: case BpFilter: case RingMod: case LoFi: case BeatRepeat:
     case RevStepper: case Delay:
         return true;
     default: return false;
@@ -90,6 +90,8 @@ void PadFxBank::prepare(float r) {
     flanger.prepare(rate);
     chorus.prepare(rate);
     reverb.prepare(rate, buffers);
+    ph.clear();
+    ph.gain = {ph.gain.target, ph.gain.target, 0};
     for (auto& w : wet) w.assign(buffers ? block : 0, 0.0f);
     tempo_lengths();
 }
@@ -108,6 +110,10 @@ void PadFxBank::tempo_lengths() {
         f.lfo.inc = s >= 0.5f ? 1.0f : s + s;
     };
     for (unsigned n : {LpFilter, HpFilter, BpFilter}) lfo_step(fxs[n], fxs[n].value[1], 64.0f);
+    { // the Phaser's: bpm x Speed / 60 x 64 / rate, twice that a step (1 at most)
+        float s = bpm * speeds[choice(fxs[Phaser].value[1], 11)] / 60.0f * 64.0f * (1.0f / rate);
+        fxs[Phaser].lfo.inc = s < 0.5f ? s + s : 1.0f;
+    }
     lfo_step(fxs[Comb], fxs[Comb].value[0], 1.0f);
     auto frames = [&](float beats) { return int(beats * rate * 60.0f / bpm); };
     auto& d = fxs[Delay];
@@ -127,6 +133,12 @@ void PadFxBank::set_value(unsigned fx, unsigned n, float v) {
     if (fx == LpFilter || fx == HpFilter || fx == BpFilter) f.res = damping(f.value[0]);
     if (fx == BeatRepeat) f.res = damping(f.value[2]);
     if (fx == Flanger) flanger.set(n, v);
+    if (fx == Phaser && n == 0) { // Feedback 0.98 v; the output x (1 - 0.75 v) / 2, gliding over 10 ms
+        float p = (v * 100.0f) * 0.01f, to = fma(-p, 0.75f, 1.0f) * 0.5f;
+        ph.feedback = p * 0.98f;
+        ph.gain = {ph.gain.target, to, (to - ph.gain.target) / float(frames10)};
+    }
+    if (fx == Phaser && n == 2) ph.range = (v * 100.0f) * 0.01f * 0.5f;
     if (fx == Chorus) chorus.set(n == 2 ? 3 : n, v); // K3 is its Feedback, 2 its Mix
     if (fx == Reverb) reverb.set(n == 0 ? 0 : n == 1 ? 4 : 3, v); // Pre-Delay, Decay, Diffusion
     tempo_lengths();
@@ -155,6 +167,7 @@ void PadFxBank::set_amount(unsigned fx, float a) {
         switch (fx) {
         case LpFilter: case HpFilter: case BpFilter: f.jump = true; break;
         case RevStepper: f.state = 0; f.left = f.length; f.pos = 0; break;
+        case Phaser: ph.clear(); break;
         case BeatRepeat:
             f.end = f.at;
             f.start = (f.at - unsigned(f.length)) & f.mask;
@@ -175,7 +188,8 @@ void PadFxBank::process(float* l, float* r, unsigned frames) {
         for (unsigned fx = 0; fx < count; ++fx) {
             if (!decoded(fx)) continue;
             auto& f = fxs[fx];
-            if (fx == Flanger || fx == Chorus || fx == Reverb) { // the AIR parts: whole 64-frame calls in the stock app, so changes wait for the next
+            // The AIR parts and the Phaser run in whole 64-frame calls in the stock app: a change waits for the next.
+            if (fx == Flanger || fx == Chorus || fx == Reverb || fx == Phaser) {
                 if (start) f.live = f.on || f.mix.cur > 0;
                 if (f.live) run_air(fx, l, r, n, start);
                 continue;
@@ -226,6 +240,7 @@ void PadFxBank::run(unsigned fx, float* l, float* r, unsigned n) {
 // the amount and the mix glided by the call (the mix only to tell when the effect stops), then the part.
 void PadFxBank::run_air(unsigned fx, float* l, float* r, unsigned n, bool start) {
     auto& f = fxs[fx];
+    if (fx == Phaser) { phaser(f, l, r, n, start); return; }
     if (fx == Reverb) { // the wet sound added to the sound by amount x mix, both gliding a frame
         reverb.process(l, r, wet[0].data(), wet[1].data(), n, start);
         for (unsigned i = 0; i < n; ++i) {
@@ -705,6 +720,48 @@ void PadFxBank::DattorroReverb::process(const float* l, const float* r, float* o
         // the part's Mix 1: the sound plus (wet - sound), as its own rounding gives it
         out_l[i] = fma(1.0f, fma(fma(b, side, a), 0.25f, -xl), xl);
         out_r[i] = fma(1.0f, fma(fma(a, side, b), 0.25f, -xr), xr);
+    }
+}
+
+// Phaser (PadControlledPhaser, process 0x29b6210 in the stock app): once a call the LFO (Speed, as the filters') sets the
+// cutoff 40 + 7960 x^2 Hz, x = amount (1 - Range / 2 (1 - lfo)), and the all-passes' coefficient from it by a cubic
+// (0.68285 w^3 - 1.3681 w^2 + 1.9266 w - 1, w = Hz / rate, in double precision). Each side: the sound plus the last
+// stage's output x Feedback (and a tiny offset that changes sign each frame) through six first-order all-passes, out
+// the sound plus the sixth, all x (1 - 0.75 Feedback) / 2. While the 10 ms mix moves (that whole call) each stage is fed
+// its last input moved toward its output by the mix, the mix stepping six times a frame.
+void PadFxBank::phaser(Fx& f, float* l, float* r, unsigned n, bool start) {
+    auto& p = ph;
+    if (start) {
+        float lfo = f.lfo.next();
+        float x = fma(p.range, lfo - 1.0f, 1.0f) * f.amount.target;
+        float hz = x < 0 ? 40.0f : x > 1.0f ? 8000.0f : fma(x * x, 7960.0f, 40.0f);
+        double w = double(hz * (1.0f / rate));
+        p.g = float(std::fma(w, std::fma(w, std::fma(w, 0.68285, -1.3681), 1.9266), -1.0));
+        p.ramp = f.mix.cur != f.mix.target;
+    }
+    float* io[2] {l, r};
+    for (unsigned i = 0; i < n; ++i) {
+        float in[2] {l[i], r[i]};
+        float cur[2] {fma(p.y[0][5], p.feedback, in[0]) + p.dc, p.dc + fma(p.feedback, p.y[1][5], in[1])};
+        for (unsigned k = 0; k < 6; ++k) {
+            if (k > 0) {
+                if (p.ramp) glide(f.mix.cur, f.mix.target, f.mix.step);
+                for (unsigned c = 0; c < 2; ++c)
+                    cur[c] = p.ramp ? fma(f.mix.cur, p.y[c][k - 1] - p.x[c][k - 1], p.x[c][k - 1]) : p.y[c][k - 1];
+            }
+            for (unsigned c = 0; c < 2; ++c) {
+                p.y[c][k] = fma(cur[c] - p.y[c][k], p.g, p.x[c][k]);
+                p.x[c][k] = cur[c];
+            }
+        }
+        if (p.ramp) glide(f.mix.cur, f.mix.target, f.mix.step);
+        p.dc = -p.dc;
+        for (unsigned c = 0; c < 2; ++c) io[c][i] = in[c] + p.y[c][5];
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        glide(p.gain.cur, p.gain.target, p.gain.step);
+        l[i] *= p.gain.cur;
+        r[i] *= p.gain.cur;
     }
 }
 

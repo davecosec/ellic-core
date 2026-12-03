@@ -12381,7 +12381,7 @@ void stock_knob_fx_list() {
 void stock_pad_fx_effects() {
     using stock::PadFxBank;
     CHECK(PadFxBank::decoded(14) && PadFxBank::decoded(9) && PadFxBank::decoded(2) && PadFxBank::decoded(1) && PadFxBank::decoded(15) &&
-          !PadFxBank::decoded(0));
+          PadFxBank::decoded(3) && !PadFxBank::decoded(0));
     auto run = [](PadFxBank& bank, std::vector<float>& l, std::vector<float>& r) {
         for (size_t at = 0; at < l.size(); at += 100) bank.process(&l[at], &r[at], unsigned(std::min<size_t>(100, l.size() - at)));
     };
@@ -12425,6 +12425,15 @@ void stock_pad_fx_effects() {
         run(bank, l, r);
         CHECK(l[0] == 1 && l[3148] == 0 && l[3149] == -0.0105090598f && r[3149] == -0.00525452988f &&
               l[3500] == 6.16544348e-05f && r[3999] == -0.0012371965f);
+    }
+    { // Phaser at its defaults, amount 1: an impulse on the left as the stock app's PadControlledPhaser gives it (run
+      // on the Mac), its mix rising from 0 over the first frames
+        PadFxBank bank; bank.prepare(44100); bank.set_tempo(120); bank.set_amount(3, 1);
+        std::vector<float> l(4000), r(4000);
+        l[0] = 1;
+        run(bank, l, r);
+        CHECK(l[0] == 0.0898620114f && r[0] == -2.22637995e-25f && l[1] == 0.185129017f && l[5] == 0.0441412441f &&
+              l[100] == 0.00416152086f && r[3000] == 2.09731713e-25f);
     }
     { // LoFi at full amount: Bitcrush 13 bits, a frame held 16 (Decimator 16.5); off, the sound as it comes
         PadFxBank bank; bank.prepare(44100); bank.set_amount(9, 1);

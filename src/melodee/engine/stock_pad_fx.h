@@ -9,7 +9,7 @@
 // Pad FX's effects as the stock MPC Sample 1.4.0.8 app plays them (its "Trigger FX", the first insert on the Outputs
 // 1/2 track), for sample-purist's Purist (its docs/PLAN.md, phase 7c; reference/session-1/FINDINGS.md "Pad FX"). Read
 // from the stock app's machine code (classes PadControlledLoFi, ...LfoFilter, ...RingModulator, ...CombFilter,
-// ...Delay, ...RevStepper, ...BeatRepeat, and the AIR parts PadControlledH3Wrapper runs: Air::H3M::VintageFlanger,
+// ...Delay, ...RevStepper, ...BeatRepeat, ...Phaser, and the AIR parts PadControlledH3Wrapper runs: Air::H3M::VintageFlanger,
 // ...VintageChorus, ...DattorroReverbSimplified)
 // and null-tested against its takes. Melodee does not use it:
 // EngineHost::use_stock_pad_fx() switches it on.
@@ -141,7 +141,17 @@ private:
         // `out` the part's own output (the wet sound at its Mix 1).
         void process(const float* l, const float* r, float* out_l, float* out_r, unsigned n, bool start);
     };
+    // Phaser (PadControlledPhaser): six first-order all-passes a side whose coefficient an LFO moves once a call.
+    struct PhaserState {
+        float feedback = 0.49f, range = 0.25f, speed = 1, g = 0, dc = 1e-24f;
+        Ramp gain;
+        float x[2][6] {}, y[2][6] {};
+        bool ramp = false;
+        void clear() { for (auto* a : {x, y}) for (unsigned c = 0; c < 2; ++c) for (float& v : a[c]) v = 0; }
+    };
+    void phaser(Fx& f, float* l, float* r, unsigned n, bool start);
     std::array<Fx, count> fxs {};
+    PhaserState ph;
     VintageFlanger flanger;
     VintageChorus chorus;
     DattorroReverb reverb;
