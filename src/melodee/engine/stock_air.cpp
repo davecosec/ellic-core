@@ -1212,15 +1212,660 @@ void SpringReverb::process(float* l, float* r, unsigned n, bool start) {
     }
 }
 
+// Diff Delay (Air::H3M::DiffusorDelayMKII, ctor 0x40d02c0, setParameter 0x40d0550, its times 0x40d0370, prepare
+// 0x40d0850, process 0x40cfc20, tempo change 0x40d04c0 in the stock app). Sync's 17 note lengths are frames a beat over
+// a list (0x669a740: 16 .. 0.25, plain note values but for the binary's rounding of 4/3, 2/3 and 1/3); free Delay 1 +
+// 999 v^2 ms; the time halved while 1.5 x it passes the line; Diffusion d spreads the heads by rate x d^2 x 0.04 and
+// sets the all-passes' lengths at 0.4 x d^2 x the shorter head x 0.3747, 0.2823, 0.7309, 1.
+namespace {
+constexpr float diff_notes[17] {16.0f, 8.0f, 6.0f, 0x1.555556p+2f, 4.0f, 3.0f, 0x1.555556p+1f, 2.0f, 1.5f, 0x1.5555p+0f, 1.0f,
+                                0.75f, 0x1.5556p-1f, 0.5f, 0.375f, 0x1.55553ep-2f, 0.25f};
+} // namespace
+
+void DiffusorDelay::reserve(float r) { line.reserve(std::size_t(int(r * 0x1.828f5cp+0f) + 100)); }
+
+void DiffusorDelay::tempo(double b) {
+    bpm = b;
+    const double per_frame = bpm * 0x1.1111111111111p-6 / double(rate);
+    beat = 1.0f / float(per_frame); // the stock app's tempo call: 1 / (beats a frame)
+    if (size > 0) times();          // not yet prepared: prepare() takes the tempo
+}
+
+void DiffusorDelay::times() {
+    float t;
+    if (sync) t = beat / diff_notes[choice(value[1], 16)];
+    else t = rate * 0.001f * fma(999.0f, value[1] * value[1], 1.0f);
+    const float last = float(size - 1);
+    while (t * 1.5f > last) t *= 0.5f;
+    const int a = int(t), b = int(rate * spread_to * 0.04f);
+    const int l = a + b, r = a - b >= 0 ? a - b : a;
+    if (l != time_to[0] || r != time_to[1]) ++changes;
+    time_to[0] = l;
+    time_to[1] = r;
+}
+
+void DiffusorDelay::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    {
+        const double per_frame = bpm * 0x1.1111111111111p-6 / double(rate);
+        beat = float(1.0 / per_frame); // the settings' frames a beat
+    }
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    size = int(r * 0x1.828f5cp+0f);
+    line.assign(std::size_t(size + 100), 0.0f);
+    for (unsigned n = 0; n < 9; ++n) set(n, value[n]);
+    at = 0;
+    damp = 0;
+    lc[0] = lc[1] = 0;
+    changes = seen = 0;
+    fading_in = fading_out = false;
+    fade = 0;
+    spread = spread_to;
+    time[0] = time_to[0];
+    time[1] = time_to[1];
+    pan[0] = pan_to[0];
+    pan[1] = pan_to[1];
+}
+
+void DiffusorDelay::set(unsigned n, float v) {
+    if (n >= 9) return;
+    value[n] = v;
+    switch (n) {
+    case 1: times(); break;
+    case 2: fb = v * 0x1.fd70a4p-1f; break;
+    case 3:
+        damp_c = 1.0f;
+        if (v < 0x1.f5c29p-1f) damp_c = 1.0f - expf_(-(fma(v * v, v * 95000.0f, 5000.0f) * inv));
+        break;
+    case 4: {
+        const float was = spread_to;
+        spread_to = v * v;
+        times();
+        if (spread_to != was) ++changes;
+        break;
+    }
+    case 5: sync = v >= 0.5f; times(); break;
+    case 6: lc_c = one_pole(expf_(v * 3.9120231f) * 20.0f * inv); break;
+    case 7:
+        if (v > 0.5f) { pan_to[1] = 1.0f; pan_to[0] = fma(0.5f - v, 2.0f, 1.0f); }
+        else { pan_to[0] = 1.0f; pan_to[1] = v + v; }
+        break;
+    case 8: width = v; break;
+    default: break;
+    }
+}
+
+void DiffusorDelay::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        for (unsigned c = 0; c < 2; ++c) {
+            pan_step[c] = (pan_to[c] - pan[c]) * k;
+            if (std::fabs(pan_step[c]) < 1e-6f) { pan_step[c] = 0; pan[c] = pan_to[c]; }
+        }
+        head[0] = time[0];
+        head[1] = time[1];
+        const float d = float(time[0] < time[1] ? time[0] : time[1]) * 0.4f * spread;
+        const int o[4] {int(d * 0x1.7fb15cp-2f), int(d * 0x1.21134p-2f), int(d * 0x1.763886p-1f), int(d)};
+        ap[0] = 1 + o[0];
+        for (unsigned i = 1; i < 4; ++i) ap[i] = ap[i - 1] + 1 + o[i];
+        const float m = value[0];
+        dry = fma(-m, m, 1.0f);
+        wet = fma(-m, m, m + m);
+        from_right = time[0] <= time[1];
+    }
+    auto pos = [&](int off) { return (at + off) % size; };
+    for (unsigned f = 0; f < n; ++f) {
+        if (!fading_out && !fading_in && changes != seen) { fading_out = true; fade = 0; }
+        const float x0 = l[f], x1 = r[f];
+        const float hl = line[std::size_t(pos(head[0]))], hr = line[std::size_t(pos(head[1]))];
+        pan[1] += pan_step[1];
+        pan[0] += pan_step[0];
+        lc[0] = fma(lc_c, hl - lc[0], lc[0]);
+        lc[1] = fma(lc_c, hr - lc[1], lc[1]);
+        const float right = hr - lc[1];
+        const float mid = (right - lc[0]) + hl, side = ((lc[0] - hl) + right) * (width * 0.5f);
+        float yl = fma(fma(mid, 0.5f, side), pan[0] * wet, dry * x0);
+        float yr = fma(fma(mid, 0.5f, -side), pan[1] * wet, dry * x1);
+        if (fading_out || fading_in) { yl = fma(fade, x0, (1.0f - fade) * yl); yr = fma(fade, x1, (1.0f - fade) * yr); }
+        l[f] = yl;
+        r[f] = yr;
+        damp = fma(fma(x0 + x1, 0.5f, fma(from_right ? hr : hl, fb, 1e-8f - damp)), damp_c, damp);
+        float w = damp;
+        if (fading_out || fading_in) w *= 1.0f - fade;
+        {   // three nested all-passes at 0.5, writing the line
+            const int p0 = pos(ap[0]), p1 = pos(ap[1]), p2 = pos(ap[2]), p3 = pos(ap[3]);
+            const float a = line[std::size_t(p0)] - w * 0.5f, ah = a * 0.5f;
+            line[std::size_t(at)] = ah + w;
+            const float b = line[std::size_t(p1)] - ah, bh = b * 0.5f;
+            line[std::size_t(p0)] = a + bh;
+            const float c = line[std::size_t(p2)] - bh, ch = c * 0.5f;
+            line[std::size_t(p1)] = ch + b;
+            const float e = line[std::size_t(p3)] - ch;
+            line[std::size_t(p2)] = fma(e, 0.5f, c);
+            line[std::size_t(p3)] = e;
+        }
+        at = at == 0 ? size - 1 : at - 1;
+        if (fading_out) {
+            fade += k;
+            if (fade > 0x1.ff7ceep-1f) { // faded out: the line cleared, the new times taken, fading in
+                std::fill(line.begin(), line.end(), 0.0f);
+                spread = spread_to;
+                time[0] = time_to[0];
+                time[1] = time_to[1];
+                seen = changes;
+                fading_out = false;
+                fading_in = true;
+                fade = 1.0f;
+            }
+        } else if (fading_in) {
+            const float g = fade - k;
+            if (g < 0.001f) { fading_in = false; fade = 0; }
+            else fade = g;
+        }
+    }
+}
+
+// Reverb Small / Medium / Large (Air::H3M::StereoReverb, ctor 0x4131f70, setParameter 0x4132310, prepare 0x4132970,
+// process 0x4131790 in the stock app; its late reverb at +0x298: process 0x424b3b0, prepare 0x424da90, taps 0x424afe0,
+// setters 0x424ab20..0x424aeb0 and 0x424d520; its early reflections at +0xd0: process 0x42595c0, prepare 0x4259d60,
+// taps 0x4258810, setters 0x4258270, 0x4258540, 0x4258d70, 0x4258ff0, take 0x42594b0). The late reverb's tanks are
+// 3407, 3607, 4603 and 5179 frames at 48 kHz (32 kHz and up), their taps the primes below x (0.01 + 0.99 RoomSize).
+namespace {
+// ER Types 5, 7 and 12 (Knob FX's Medium, Small and Large): eight tap times a side in seconds (left, then right) and
+// their gains (left, then right), the stock binary's tables (0x6739fe0 and 0x4c3ebf0, the type's 64 bytes of each).
+struct ErType { int type; float time[16]; float gain[16]; };
+constexpr ErType er_types[3] {
+    {5, {0x1.4a1272p-6f, 0x1.4dd2f2p-6f, 0x1.78d4fep-6f, 0x1.968944p-6f, 0x1.9ba5e4p-6f, 0x1.e2fbe4p-6f, 0x1.4625eap-5f,
+         0x1.58ea7cp-5f, 0x1.3d189p-6f, 0x1.3f24d8p-6f, 0x1.8c4bd4p-6f, 0x1.a9fbe8p-6f, 0x1.ae6c9p-6f, 0x1.f2021p-6f,
+         0x1.2278dp-5f, 0x1.5e354p-5f},
+        {0x1.0c7bccp-1f, -0x1.e807bcp-2f, 0x1.1ac258p-1f, -0x1.55a964p-1f, -0x1.7ad538p-2f, 0x1.3559b4p-2f, 0x1.36c69cp-2f,
+         -0x1.618ce2p-2f, -0x1.5cacd2p-1f, 0x1.c8815ep-2f, -0x1.178a2ap-2f, -0x1.03fbbep-2f, -0x1.5b17cep-2f,
+         0x1.5b7e0ap-2f, -0x1.1c1616p-2f, -0x1.c13cacp-3f}},
+    {7, {0x1.8f605ap-7f, 0x1.2174c4p-6f, 0x1.343b7p-6f, 0x1.3c6c98p-6f, 0x1.a27aeap-6f, 0x1.b95a2ap-6f, 0x1.ccccccp-6f,
+         0x1.2c0832p-5f, 0x1.c12f0ap-7f, 0x1.f9df54p-7f, 0x1.01083ep-6f, 0x1.2220bcp-6f, 0x1.29a5ecp-6f, 0x1.f3061cp-6f,
+         0x1.5af6c6p-5f, 0x1.b6c9cp-5f},
+        {0x1.71c3acp-2f, 0x1.640d0ap-1f, -0x1.fddc1ep-2f, -0x1.ed1e1p-2f, 0x1.e53a82p-2f, -0x1.cc343cp-2f, -0x1.b6fb9p-2f,
+         0x1.75347ap-2f, 0x1.25b5fap-1f, 0x1.25b5fap-1f, -0x1.01958ap-1f, -0x1.1d6064p-1f, -0x1.98bdecp-2f, 0x1.c0b0bp-2f,
+         0x1.d660e6p-2f, 0x1.ccbb8p-2f}},
+    {12, {0x1.bb0e5ep-6f, 0x1.f40e5ap-6f, 0x1.4d24e2p-5f, 0x1.606d94p-5f, 0x1.7be76cp-5f, 0x1.a0f0a6p-5f, 0x1.b152f4p-5f,
+          0x1.d529fep-5f, 0x1.dfeb8ep-6f, 0x1.0b178cp-5f, 0x1.e147aep-6f, 0x1.5db33ap-5f, 0x1.69d0eap-5f, 0x1.a0f0a6p-5f,
+          0x1.b0ced4p-5f, 0x1.d58212p-5f},
+         {0x1.ab9544p-4f, 0x1.56df0ap-1f, 0x1.1c15ep-1f, 0x1.1dbe56p-2f, -0x1.0fa59p-3f, 0x1.d43f88p-2f, 0x1.2466e8p-2f,
+          0x1.415cc2p-3f, 0x1.9d8ef2p-4f, 0x1.8b5d96p-3f, 0x1.3e6164p-1f, 0x1.c809fp-3f, -0x1.173fb8p-3f, 0x1.001f0ap-1f,
+          0x1.ad893ap-3f, -0x1.d221ap-3f}},
+};
+constexpr float rv_tank_len[4] {3407.0f, 3607.0f, 4603.0f, 5179.0f};
+constexpr float rv_primes[4][6] {{487, 719, 1069, 1567, 2309, 3407}, {509, 761, 1123, 1657, 2447, 3607},
+                                 {659, 971, 1433, 2113, 3119, 4603}, {739, 1093, 1613, 2381, 3511, 5179}};
+constexpr float rv_per48k = 0x1.5d867cp-16f; // 1 / 48000
+constexpr float rv_bias = 0x1.2725dep-60f;   // 1e-18, added to each tank's input
+// The stock app's mix law: 1 + v^2 (0.35 v - 1.35) (1 at 0, 0 at 1)
+float rv_law(float v) { return fma(v * v, fma(v, 0.35f, -1.35f), 1.0f); }
+// A width matrix: w = v + (v^2 - 1) v 0.49558, a = (1.4601 w + 0.5399) / 2 through the law, scaled by 1 - 0.4044 w
+void rv_width(float v, float* m) {
+    const float w = fma(fma(v, v, -1.0f), v * 0x1.fb7952p-2f, v);
+    const float a = fma(w, 0x1.75c9e6p+0f, 0x1.146c34p-1f) * 0.5f;
+    const float g = fma(-w, 0x1.9e1b9p-2f, 1.0f);
+    const float b = 1.0f - a;
+    const float la = fma(a * a, fma(a, 0.35f, -1.35f), 1.0f), lb = fma(b * b, fma(b, 0.35f, -1.35f), 1.0f);
+    m[0] = ((lb - la) + 1.0f) * g;
+    m[1] = (la - lb) * g;
+    m[2] = (la - lb) * g;
+    m[3] = ((lb - la) + 1.0f) * g;
+}
+// k = (cos - sin) / (cos + sin) of pi x / 2 (x: twice the frequency over the rate)
+float rv_k(float x) {
+    const float v = x * 0x1.921fb6p+0f;
+    const float sn = float(std::sin(double(v))), cs = float(std::cos(double(v)));
+    return (cs - sn) / (sn + cs);
+}
+} // namespace
+
+void StereoReverb::Late::reserve(float r) {
+    const float s = std::fmax(r, 32000.0f) * rv_per48k;
+    for (unsigned t = 0; t < 4; ++t)
+        for (auto& v : tank[t].line) v.reserve(std::size_t(int(s * rv_tank_len[t]) + 3));
+}
+
+void StereoReverb::Late::prepare(float r) {
+    rate = std::fmax(r, 32000.0f);
+    const float s = rate * rv_per48k;
+    for (unsigned t = 0; t < 4; ++t) {
+        Tank& k = tank[t];
+        k.size = int(s * rv_tank_len[t]) + 2;
+        k.last = k.size - 1;
+        k.at = 0;
+        k.y3 = 0;
+        for (auto& v : k.line) v.assign(std::size_t(k.size + 1), 0.0f);
+        k.c[0] = 0.7f; k.c[1] = 0.6f; k.c[2] = 0.5f; k.c[3] = 0.4f; k.c[4] = 0.3f; k.c[5] = 0.2f;
+    }
+    e_rate = 0x1.658108p+6f / rate;
+    e_to = -0.2f;
+    for (float& v : out) v = 0;
+    for (unsigned c = 0; c < 4; ++c) lo[c][0] = lo[c][1] = hi[c][0] = hi[c][1] = 0;
+    fade = pending = false;
+    changes = taken = 0;
+    dens = dens_to = room = room_to = 1;
+    rt = rt_lo = rt_hi = 0.5f;
+    g = g_base = g_scale = e = 0;
+    taps();
+    m = 0.35f;
+    l = h = 0;
+    amb1 = amb2 = 0x1.699998p-1f;
+    prepared = true;
+    lo_a = 0x1.f0299ap-1f; lo_b = 0x1.facccp-7f;
+    hi_a = -0x1.73fd62p-1f; hi_b = 0x1.18053cp-3f;
+}
+
+// Each tank's six taps: the primes x rate / 48000 x (0.01 + 0.99 RoomSize), + 1, within 1 .. its last frame.
+void StereoReverb::Late::taps() {
+    const float s = (rate * rv_per48k) * fma(room, 0.99f, 0.01f);
+    for (unsigned t = 0; t < 4; ++t)
+        for (unsigned j = 0; j < 6; ++j) {
+            const int v = std::max(int(s * rv_primes[t][j]) + 1, 1);
+            tank[t].tap[j] = std::min(v, tank[t].last);
+        }
+}
+
+// Density and RoomSize after prepare wait for the process's fade; before it they are taken at once.
+void StereoReverb::Late::density(float v) {
+    if (prepared) { dens_to = v; ++changes; return; }
+    dens = dens_to = v;
+    for (Tank& t : tank) {
+        t.c[0] = 0.7f * v; t.c[1] = 0.6f * v; t.c[2] = 0.5f * v; t.c[3] = 0.4f * v; t.c[4] = v * 0.3f; t.c[5] = v * 0.2f;
+    }
+}
+
+void StereoReverb::Late::size(float v) {
+    if (prepared) { room_to = v; ++changes; return; }
+    room = room_to = v;
+    taps();
+}
+
+void StereoReverb::Late::ambience(float v) { amb1 = rv_law(v); amb2 = rv_law(1.0f - v); }
+
+// The feedback's gains: 0.7 RTimeMain, and the low and high shelves' 1.4 (RTime or 1 - RTime) x (their time - 0.5);
+// each setter in the stock app's own order of operations.
+void StereoReverb::Late::time(float v) {
+    rt = v;
+    m = v * 0.7f;
+    l = rt_lo > 0.5f ? ((1.0f - v) * 1.4f) * (rt_lo - 0.5f) : (v * 1.4f) * (rt_lo - 0.5f);
+    h = rt_hi > 0.5f ? ((1.0f - v) * 1.4f) * (rt_hi - 0.5f) : (v * 1.4f) * (rt_hi - 0.5f);
+}
+
+void StereoReverb::Late::time_low(float v) {
+    rt_lo = v;
+    const float d = (v - 0.5f) * 1.4f;
+    m = rt * 0.7f;
+    l = v > 0.5f ? (1.0f - rt) * d : rt * d;
+    h = rt_hi > 0.5f ? (1.0f - rt) * ((rt_hi - 0.5f) * 1.4f) : (rt * 1.4f) * (rt_hi - 0.5f);
+}
+
+void StereoReverb::Late::time_high(float v) {
+    rt_hi = v;
+    m = rt * 0.7f;
+    l = rt_lo > 0.5f ? (1.0f - rt) * ((rt_lo - 0.5f) * 1.4f) : (rt * 1.4f) * (rt_lo - 0.5f);
+    const float d = (v - 0.5f) * 1.4f;
+    h = v > 0.5f ? (1.0f - rt) * d : rt * d;
+}
+
+void StereoReverb::Late::freq_low(float x) {
+    const double d = double(x);
+    if (d < 0.0004) { lo_a = 0x1.ff5b66p-1f; lo_b = 0x1.4934p-11f; }
+    else if (d > 0.999) { lo_a = -0x1.fe64e2p-1f; lo_b = 0x1.ff327p-1f; }
+    else { lo_a = rv_k(x); lo_b = (1.0f - lo_a) * 0.5f; }
+}
+
+void StereoReverb::Late::freq_high(float x) {
+    const double d = double(x);
+    if (d < 0.0004) { hi_a = 0x1.ff5b66p-1f; hi_b = 0x1.ffadb4p-1f; }
+    else if (d > 0.999) { hi_a = -0x1.fe64e2p-1f; hi_b = 0x1.9b1ep-10f; }
+    else { hi_a = rv_k(x); hi_b = (hi_a + 1.0f) * 0.5f; }
+}
+
+void StereoReverb::Late::process(float* l_, float* r_, unsigned n, bool end) {
+    for (unsigned i = 0; i < n; ++i) {
+        const float a = out[0], b = out[1], c = out[2], d = out[3];
+        const float dc = d + c;
+        const float u[4] {a - b, c - d, -dc, b + a};
+        float yl[4], yh[4];
+        for (unsigned k = 0; k < 4; ++k) {
+            yl[k] = fma(lo_b, u[k] + lo[k][0], lo_a * lo[k][1]);
+            lo[k][0] = u[k]; lo[k][1] = yl[k];
+            yh[k] = fma(hi_b, u[k] - hi[k][0], hi_a * hi[k][1]);
+            hi[k][0] = u[k]; hi[k][1] = yh[k];
+        }
+        const float in_l = l_[i], in_r = r_[i];
+        float x[4];
+        if (fade) {
+            e = std::fmax(fma(e_rate, e_to - e, e), 0.0f);
+            g = fma(g_scale, e, g_base);
+            for (unsigned k = 0; k < 4; ++k)
+                x[k] = fma(fma(m, u[k], fma(l, yl[k], h * yh[k])) + (k & 1 ? in_r : in_l), g, rv_bias);
+        } else {
+            x[0] = fma(h, yh[0], fma(l, yl[0], rv_bias + fma(m, u[0], in_l)));
+            x[1] = (((m * u[1] + in_r) + rv_bias) + l * yl[1]) + h * yh[1];
+            x[2] = (((in_l + rv_bias) + -(dc * m)) + l * yl[2]) + h * yh[2];
+            x[3] = (((m * u[3] + in_r) + rv_bias) + l * yl[3]) + h * yh[3];
+        }
+        for (unsigned t = 0; t < 4; ++t) { // six nested all-passes sharing one write place
+            Tank& k = tank[t];
+            const int w = k.at;
+            float v = x[t];
+            for (unsigned j = 0; j < 6; ++j) {
+                int rd = w + k.tap[j];
+                if (rd > k.last) rd -= k.size;
+                const float dl = k.line[j][std::size_t(rd)];
+                const float y = fade ? fma(dl, g, -(v * k.c[j])) : fma(-v, k.c[j], dl);
+                k.line[j][std::size_t(w)] = fma(y, k.c[j], v);
+                v = y;
+                if (j == 2) k.y3 = y;
+            }
+            k.at = w == 0 ? k.last : w - 1;
+            x[t] = v;
+        }
+        l_[i] = fma(amb1, tank[0].y3 + tank[2].y3, (c + a) * amb2);
+        r_[i] = fma(amb1, tank[1].y3 + tank[3].y3, (d + b) * amb2);
+        for (unsigned t = 0; t < 4; ++t) out[t] = x[t];
+    }
+    if (!end) return;
+    if (fade) {
+        if (e == 0.0f) {
+            if (pending) { // faded out: the new Density and RoomSize, then a fade in
+                for (Tank& t : tank) {
+                    t.c[0] = 0.7f * dens_to; t.c[1] = 0.6f * dens_to; t.c[2] = 0.5f * dens_to; t.c[3] = 0.4f * dens_to;
+                    t.c[4] = dens_to * 0.3f; t.c[5] = dens_to * 0.2f;
+                }
+                taken = changes;
+                dens = dens_to;
+                room = room_to;
+                taps();
+                g_base = 1.0f; g_scale = -0x1.fffebp-1f;
+                e = 1.0f;
+                pending = false;
+            } else {
+                fade = false;
+            }
+        }
+    } else if (changes != taken) {
+        fade = pending = true;
+        g_base = 0x1.4f8b58p-17f; g_scale = 0x1.fffebp-1f;
+        e = 1.0f;
+    }
+    for (unsigned k = 0; k < 4; ++k) {
+        if (std::fabs(lo[k][1]) < 0x1.203afap-50f) lo[k][1] = 0;
+        if (std::fabs(hi[k][1]) < 0x1.203afap-50f) hi[k][1] = 0;
+    }
+}
+
+void StereoReverb::Side::take() {
+    for (unsigned k = 0; k < 9; ++k) {
+        const int p = pre + off[k];
+        pos[k] = p < size ? p : last;
+    }
+    for (unsigned k = 0; k < 8; ++k) gain[k] = gain_to[k];
+    sum = 0;
+    on = on_to;
+}
+
+void StereoReverb::Early::reserve(float r) {
+    for (Side& s : side) s.line.reserve(std::size_t(int(std::fmax(r, 32000.0f) * rv_per48k * 24000.0f) + 3));
+}
+
+void StereoReverb::Early::prepare(float r) {
+    rate = std::fmax(r, 32000.0f);
+    const int size = int((rate * rv_per48k) * 24000.0f) + 2;
+    for (Side& s : side) {
+        s.size = size;
+        s.last = size - 1;
+        s.line.assign(std::size_t(size + 1), 0.0f);
+        s.at = 0;
+        s.sum = 0;
+        s.pre = s.clamp(0);
+        s.off[0] = s.clamp(0);
+    }
+    type = 0;
+    g = g_base = g_scale = e = 0;
+    fade = pending = false;
+    changes = taken = 0;
+    active = true;
+    spread = 1;
+    e_rate = 0x1.658108p+6f / rate;
+    e_to = -0.2f;
+    build();
+    for (Side& s : side) s.take();
+    prepared = true;
+}
+
+// The eight taps a side of the ER Type at ERSpread: times x rate x (0.01 + 0.99 v), and their gains.
+void StereoReverb::Early::build() {
+    const ErType* t = nullptr;
+    for (const ErType& x : er_types) if (x.type == type) t = &x;
+    const float s = fma(spread, 0.99f, 0.01f) * rate;
+    for (unsigned j = 0; j < 2; ++j) {
+        for (unsigned k = 0; k < 8; ++k) {
+            side[j].off[1 + k] = t ? int(t->time[8 * j + k] * s) : 0;
+            side[j].gain_to[k] = t ? t->gain[8 * j + k] : 0.0f;
+        }
+        side[j].on_to = t != nullptr;
+    }
+}
+
+void StereoReverb::Early::changed() {
+    if (prepared) { ++changes; return; }
+    side[0].take();
+    side[1].take();
+}
+
+void StereoReverb::Early::set_type(int t) { type = t; build(); changed(); }
+void StereoReverb::Early::set_spread(float v) { spread = v; build(); changed(); }
+
+void StereoReverb::Early::predelay(float v2) {
+    const int d = int((v2 * 0x1.fdf3b6p-3f) * rate);
+    for (Side& s : side) s.pre = s.clamp(d);
+    changed();
+}
+
+void StereoReverb::Early::delay(float v2) {
+    const int d = int((v2 * 0x1.fdf3b6p-3f) * rate);
+    for (Side& s : side) s.off[0] = s.clamp(d);
+    changed();
+}
+
+// Each side's line: the reflections' sum (into el / er) and the late reverb's send (back into l / r).
+void StereoReverb::Early::process(float* l, float* r, float* el, float* er, unsigned n, bool end) {
+    for (unsigned i = 0; i < n; ++i) {
+        if (fade) {
+            e = std::fmax(fma(e_to - e, e_rate, e), 0.0f);
+            g = fma(e, g_scale, g_base);
+        }
+        for (unsigned j = 0; j < 2; ++j) {
+            Side& s = side[j];
+            float* io = j ? r : l;
+            const int w = s.at;
+            s.line[std::size_t(w)] = io[i];
+            if (active) {
+                auto rd = [&](unsigned k) { // the stock app's remainder: both are under the size, one take-away does
+                    const int p = w + s.pos[k];
+                    return s.line[std::size_t(p >= s.size ? p - s.size : p)];
+                };
+                float x = rd(2) * s.gain[1];
+                x = fma(rd(1), s.gain[0], x);
+                for (unsigned k = 3; k < 9; ++k) x = fma(rd(k), s.gain[k - 1], x);
+                s.sum = x;
+            }
+            int p = w + s.pos[0];
+            if (p > s.last) p -= s.size;
+            const float send = s.line[std::size_t(p)];
+            s.at = w == 0 ? s.last : w - 1;
+            io[i] = fade ? g * send : send;
+        }
+        if (active) {
+            el[i] = fade ? side[0].sum * g : side[0].sum;
+            er[i] = fade ? side[1].sum * g : side[1].sum;
+        }
+    }
+    if (!end) return;
+    if (fade) {
+        if (e == 0.0f) {
+            if (pending) { // faded out: the new taps, then a fade in
+                taken = changes;
+                side[0].take();
+                side[1].take();
+                e = 1.0f;
+                active = side[0].on;
+                g_base = 1.0f; g_scale = -1.0f;
+                pending = false;
+            } else {
+                fade = false;
+            }
+        }
+    } else if (changes != taken) {
+        fade = pending = true;
+        g_base = 0.0f; g_scale = 1.0f;
+        e = 1.0f;
+    }
+}
+
+void StereoReverb::reserve(float r) { early.reserve(r); tail.reserve(r); }
+
+void StereoReverb::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    early.prepare(r);
+    tail.prepare(r);
+    early.prepared = tail.prepared = false;
+    for (unsigned n = 0; n < 18; ++n) set(n, value[n]);
+    early.prepared = tail.prepared = true;
+    dry = dry_to; wet = wet_to; er = er_to; late = late_to;
+    lc = lc_to;
+    lc_g = 0; lc_q = 1.5f; lc_k = 0;
+    for (auto& s : lc_s) for (float& v : s) v = 0;
+    for (auto& s : hc_s) s[0] = s[1] = 0;
+    lc_count = 1;
+    lc_period = int(fma(r, 0.001f, 0.5f));
+}
+
+void StereoReverb::set(unsigned n, float v) {
+    if (n >= 18) return;
+    value[n] = v;
+    switch (n) {
+    case 0: lc_to = v < 0.001f ? 0.0f : expf_(v * 0x1.ba18aap+2f) / rate; break; // 1 x 1000^v Hz, off under 0.001
+    case 1: early.predelay(v * v); break;
+    case 2: er_to = rv_law(v); late_to = rv_law(1.0f - v); break;
+    case 3: tail.size(v); break;
+    case 4: tail.time(v); break;
+    case 5: tail.time_high(v); break;
+    case 6: tail.freq_high((inv + inv) * (expf_(value[6] * 0x1.26bb1cp+1f) * 2000.0f)); break;
+    case 7: { // the output's one-pole low pass at 1000 x 20^v Hz
+        const float x = (inv + inv) * (expf_(value[7] * 0x1.7f7428p+1f) * 1000.0f);
+        const double d = double(x);
+        if (d < 0.0004) { hc_a = 0x1.ff5b66p-1f; hc_b = 0x1.4934p-11f; }
+        else if (d > 0.999) { hc_a = -0x1.fe64e2p-1f; hc_b = 0x1.ff327p-1f; }
+        else { hc_a = rv_k(x); hc_b = (1.0f - hc_a) * 0.5f; }
+        break;
+    }
+    case 8: dry_to = rv_law(v); wet_to = rv_law(1.0f - v); break;
+    case 9: rv_width(v, in_m); break;
+    case 10: early.set_type(choice(v, 15)); break;
+    case 11: early.set_spread(v); break;
+    case 12: early.delay(v * v); break;
+    case 13: tail.density(v); break;
+    case 14: tail.ambience(v); break;
+    case 15: tail.time_low(v); break;
+    case 16: tail.freq_low((inv + inv) * (expf_(value[16] * 0x1.26bb1cp+2f) * 20.0f)); break;
+    default: rv_width(v, out_m); break;
+    }
+}
+
+void StereoReverb::process(float* l, float* r, unsigned n, bool start, bool end) {
+    for (unsigned i = 0; i < n; ++i) { // the low cut and the input matrix
+        if (--lc_count == 0) { // the cutoff 1 % nearer its target, the coefficients again, once a millisecond
+            lc_count = lc_period;
+            lc = fma(0.01f, lc_to - lc, lc);
+            const float w = lc * 0x1.921fb6p+1f;
+            float g = w - (lc < 0x1.976fc8p-1f ? (w * w) * (w * 0x1.54c986p-5f) : 0.65f);
+            float q = 1.5f;
+            if (g > 0.75f) {
+                q = fma(std::fmin(g - 0.75f, 1.0f), -1.25f, 1.5f);
+                const float most = fma(-q, 0.8f, 1.95f);
+                if (g > most) g = most;
+            }
+            lc_g = g;
+            lc_q = q;
+            lc_k = 1.9f - std::fmin(g, 1.0f);
+        }
+        float y[2];
+        for (unsigned c = 0; c < 2; ++c) {
+            float* s = lc_s[c]; // the last input (+ 1e-8) and three states
+            const float x = c ? r[i] : l[i];
+            float t = (s[0] - s[1]) + x;
+            t = fma(-s[2], lc_q, t);
+            s[2] = fma(t, lc_g, s[2]);
+            s[3] = fma(lc_k, t - s[3], s[3]);
+            s[1] = fma(s[2], lc_g, s[1]);
+            s[0] = x + 1e-8f;
+            y[c] = s[3] * 0.5f;
+        }
+        sl[i] = fma(in_m[0], y[0], y[1] * in_m[2]);
+        sr[i] = fma(in_m[1], y[0], y[1] * in_m[3]);
+    }
+    early.process(sl, sr, el, erb, n, end);
+    tail.process(sl, sr, n, end);
+    auto step = [&](float to, float& now) {
+        float s = (to - now) * k;
+        if (std::fabs(s) < 1e-6f) { s = 0; now = to; }
+        return s;
+    };
+    if (start) {
+        er_step = step(er_to, er);
+        late_step = step(late_to, late);
+        dry_step = step(dry_to, dry);
+        wet_step = step(wet_to, wet);
+    }
+    if (early.active) {
+        for (unsigned i = 0; i < n; ++i) {
+            late += late_step;
+            er += er_step;
+            sl[i] = fma(er, el[i], late * sl[i]);
+            sr[i] = fma(er, erb[i], late * sr[i]);
+        }
+    } else {
+        for (unsigned i = 0; i < n; ++i) {
+            late += late_step;
+            sl[i] = sl[i] * late;
+            sr[i] = sr[i] * late;
+        }
+        er = er_to;
+    }
+    for (unsigned i = 0; i < n; ++i) { // the high cut, the output matrix, dry and wet
+        const float xl = sl[i], xr = sr[i];
+        const float yl = fma(xl + hc_s[0][0], hc_b, hc_a * hc_s[0][1]);
+        const float yr = fma(xr + hc_s[1][0], hc_b, hc_a * hc_s[1][1]);
+        hc_s[0][0] = xl; hc_s[0][1] = yl;
+        hc_s[1][0] = xr; hc_s[1][1] = yr;
+        const float wl = fma(out_m[0], yl, yr * out_m[2]);
+        const float wr = fma(out_m[1], wl, yr * out_m[3]); // the stock app's right side takes the left's result
+        l[i] = fma(wl, wet, dry * l[i]);
+        r[i] = fma(wr, wet, dry * r[i]);
+        dry += dry_step;
+        wet += wet_step;
+    }
+}
+
 // The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
 // plays it, on the stock app's 64-frame grid.
 namespace {
-enum : unsigned { KnobDelay = 0, KnobSpring = 7, KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
+bool is_reverb(unsigned fx) { return fx == KnobReverbSmall || fx == KnobReverbMedium || fx == KnobReverbLarge; }
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return fx == KnobDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
 
-KnobAir::KnobAir() { delay.reserve(96000); spring.reserve(96000); prepare(96000); prepare(44100); }
+KnobAir::KnobAir() { delay.reserve(96000); spring.reserve(96000); diff.reserve(96000); reverb.reserve(96000); prepare(96000); prepare(44100); }
 
 void KnobAir::prepare(float r) {
     rate = r;
@@ -1233,6 +1878,8 @@ void KnobAir::prepare(float r) {
     bp.prepare(r);
     if (fx == KnobDelay) delay.prepare(r); // their lines only for the effect in use
     if (fx == KnobSpring) spring.prepare(r);
+    if (fx == KnobDiffDelay) diff.prepare(r);
+    if (is_reverb(fx)) reverb.prepare(r);
     phase64 = 0;
 }
 
@@ -1240,6 +1887,7 @@ void KnobAir::tempo(double bpm) {
     if (!(bpm > 0) || bpm == bpm_) return; // none yet: the last one stays
     bpm_ = bpm;
     delay.tempo(bpm);
+    diff.tempo(bpm);
 }
 
 void KnobAir::start(unsigned f, const float* values, unsigned count) {
@@ -1272,6 +1920,13 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobSpring) {
         for (unsigned n = 0; n < 6 && n < count; ++n) spring.value[n] = values[n];
         spring.prepare(rate);
+    } else if (fx == KnobDiffDelay) {
+        for (unsigned n = 0; n < 9 && n < count; ++n) diff.value[n] = values[n];
+        diff.bpm = bpm_;
+        diff.prepare(rate);
+    } else if (is_reverb(fx)) {
+        for (unsigned n = 0; n < 18 && n < count; ++n) reverb.value[n] = values[n];
+        reverb.prepare(rate);
     }
     phase64 = 0;
 }
@@ -1286,6 +1941,8 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobBPFilter) bp.set(n, v);
     else if (fx == KnobDelay) delay.set(n, v);
     else if (fx == KnobSpring) spring.set(n, v);
+    else if (fx == KnobDiffDelay) diff.set(n, v);
+    else if (is_reverb(fx)) reverb.set(n, v);
 }
 
 void KnobAir::process(float* l, float* r, unsigned n) {
@@ -1303,11 +1960,13 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobBPFilter) bp.process(l + at, r + at, m, start);
         else if (fx == KnobDelay) delay.process(l + at, r + at, m, start, end);
         else if (fx == KnobSpring) spring.process(l + at, r + at, m, start);
+        else if (fx == KnobDiffDelay) diff.process(l + at, r + at, m, start);
+        else if (is_reverb(fx)) reverb.process(l + at, r + at, m, start, end);
         else gate.process(l + at, r + at, m);
         phase64 = end ? 0 : phase64 + m;
         at += m;
     }
-    if (fx == KnobDelay || fx == KnobSpring)
+    if (fx == KnobDelay || fx == KnobSpring || fx == KnobDiffDelay || is_reverb(fx))
         for (unsigned f = 0; f < n && !ringing_; ++f) ringing_ = std::fabs(l[f]) > 1e-6f || std::fabs(r[f]) > 1e-6f;
 }
 

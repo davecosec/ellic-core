@@ -4470,13 +4470,16 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         out_l = std::max(std::fabs(master_l[f]), out_l * meter_fall); // the mix, for the meters
         out_r = std::max(std::fabs(master_r[f]), out_r * meter_fall);
         float park = park_fading ? park_gain.at(f) : 1.0f, v = volume_now.at(f) * park;
-        float left = dsp::master_clip(master_l[f] * v), right = dsp::master_clip(master_r[f] * v);
+        float left = master_l[f] * v, right = master_r[f] * v;
+        if (!stock_output) { left = dsp::master_clip(left); right = dsp::master_clip(right); }
         peak = std::max(peak, std::max(std::fabs(left), std::fabs(right)));
         out[2 * f] = int32_t(std::clamp(left, -0.999f, 0.999f) * 2147483647.0f);
         out[2 * f + 1] = int32_t(std::clamp(right, -0.999f, 0.999f) * 2147483647.0f);
         if (fixed) { // USB-C at full main volume: the knob left out, a Park's fade kept
-            fixed[2 * f] = int32_t(std::clamp(dsp::master_clip(master_l[f] * park), -0.999f, 0.999f) * 2147483647.0f);
-            fixed[2 * f + 1] = int32_t(std::clamp(dsp::master_clip(master_r[f] * park), -0.999f, 0.999f) * 2147483647.0f);
+            float fl = master_l[f] * park, fr = master_r[f] * park;
+            if (!stock_output) { fl = dsp::master_clip(fl); fr = dsp::master_clip(fr); }
+            fixed[2 * f] = int32_t(std::clamp(fl, -0.999f, 0.999f) * 2147483647.0f);
+            fixed[2 * f + 1] = int32_t(std::clamp(fr, -0.999f, 0.999f) * 2147483647.0f);
         }
     }
     output_peak.store(peak, std::memory_order_relaxed);
