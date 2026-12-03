@@ -450,6 +450,34 @@ void host_sequencer() {
     CHECK(peak > 0.005f);
     CHECK(host.dropped() == 0);
 }
+// The stock app's Knob FX insert (use_stock_pads()): a kit's pads through it play on their tick's frame, one dispatch a
+// block or not (the insert ran before the kits' engines in their jobs and heard the block before, 128 frames late).
+void stock_knob_on_time() {
+    std::vector<float> heard[2];
+    for (bool whole : {true, false}) {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        tone_kit(*project, 0);
+        project->tempo = 1200;
+        put(bank->at[0][0], 0, uint8_t(sampler_first_note), 100);
+        EngineHost host;
+        host.set_one_dispatch(whole);
+        host.use_stock_pads();
+        host.load(*project, *bank);
+        SampleData tone = tone_sample();
+        host.offer_sample(0, &tone);
+        std::vector<int32_t> out(256);
+        for (int b = 0; b < 4; ++b) host.render(out.data(), 128, 1);
+        host.send({Command::Type::Play}); // its first tick on the next block's first frame
+        auto& left = heard[whole ? 0 : 1];
+        for (int b = 0; b < 8; ++b) {
+            host.render(out.data(), 128, 1);
+            for (unsigned f = 0; f < 128; ++f) left.push_back(out[2 * f] / 2147483648.0f);
+        }
+        CHECK(left[0] == 0 && left[1] != 0 && peak_of(left, 0, 128) > 0.01f); // the tone's first frame is its zero
+    }
+    CHECK(heard[0] == heard[1]);
+}
 // Slide, Tie and Accent as played: a tied note goes on into the next of its key, a slid one overlaps the next
 // (a mono synth's legato) and glides there without a new attack, and an accented note comes out louder.
 void sequenced_legato() {
@@ -12521,7 +12549,7 @@ void stock_pad_fx_effects() {
 // the insert in pieces of any size plays as in the stock app's 64-frame calls.
 void stock_knob_air() {
     using stock::KnobAir;
-    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && KnobAir::decoded(7) && KnobAir::decoded(1) && !KnobAir::decoded(9) && !KnobAir::decoded(2));
+    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && KnobAir::decoded(7) && KnobAir::decoded(1) && KnobAir::decoded(20) && !KnobAir::decoded(9) && !KnobAir::decoded(2));
     auto impulse = [](std::vector<float>& l, std::vector<float>& r) {
         l.assign(4096, 0.0f); r.assign(4096, 0.0f); l[0] = 1; r[1000] = 0.5f;
     };
@@ -12589,6 +12617,30 @@ void stock_knob_air() {
         CHECK(l[0] == 0.8399999737739563f && r[1000] == 0.4248875081539154f && l[299] == 0.00876228790730238f &&
               l[3000] == 0.001767555484548211f && r[4095] == -0.0001712100929580629f);
     }
+    { // Multi-Chorus at Rate 0.25, PreDelay 0.63, Voices 0.13, Mix 0.76, and at Depth 0.8, Voices 1 (Air::H3M::MultiChorus run
+      // on the Mac); KnobAir in pieces of 100 frames plays the same
+        stock::MultiChorus c;
+        c.value[0] = 0.25f; c.value[2] = 0.63f; c.value[5] = 0.13f; c.value[7] = 0.76f;
+        c.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) c.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.3911004662513733f && r[1000] == 0.19555023312568665f && r[1500] == 0.05273766815662384f &&
+              r[1628] == 0.11533519625663757f && r[1631] == -0.004908157046884298f && l[4000] == 8.918016101233661e-05f);
+        stock::MultiChorus d;
+        d.value[1] = 0.8f; d.value[5] = 1;
+        d.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) d.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.7071001529693604f && r[1414] == 0.025452617555856705f && r[1657] == 0.07863503694534302f &&
+              r[1928] == -0.02396504394710064f && l[4000] == 6.0386784753063694e-05f);
+        KnobAir a;
+        const float v[8] {0.5f, 0.8f, 0.5f, 1, 0, 1, 1, 0.5f};
+        a.start(20, v, 8);
+        std::vector<float> l2, r2;
+        impulse(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(l2 == l && r2 == r);
+    }
     { // Noise Gate at Threshold 0.9, Attack 0.3, Hold 0.05, Release 0.2, Depth 0.5 on a sine that stops (its code run on the Mac)
         stock::NoiseGate g; g.prepare(44100);
         for (auto [n, v] : {std::pair<unsigned, float>{0, 0.9f}, {1, 0.3f}, {2, 0.05f}, {3, 0.2f}, {4, 0.5f}}) g.set(n, v);
@@ -12597,6 +12649,115 @@ void stock_knob_air() {
         g.process(l.data(), r.data(), 4096);
         CHECK(l[3] == 0.04343758523464203f && r[3] == 0.021718792617321014f && l[40] == 0.1790333390235901f &&
               l[1999] == -0.0001646492164582014f && l[3000] == 0 && r[2500] == 0);
+    }
+    { // Transient at Attack 0.13, AttackLength 0.63, Sustain 0.88 and at Attack 0.9, AttackLength 0.3, Sustain 0.2,
+      // Output 0.8 (Limit on), on a sine that stops and comes back louder (Air::H3M::Transient prepared twice, as the
+      // stock app does, run on the Mac); KnobAir in pieces of 100 frames plays the part given its values before prepare
+        auto bursts = [](std::vector<float>& l, std::vector<float>& r) {
+            l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+            for (size_t i = 0; i < 1500; ++i) l[i] = float(0.3 * std::sin(double(i) * 0.05));
+            for (size_t i = 2000; i < 3500; ++i) l[i] = float(0.6 * std::sin(double(i) * 0.05));
+            for (size_t i = 0; i < 4096; ++i) r[i] = l[i] * 0.5f;
+        };
+        stock::Transient t; t.prepare(44100); t.set(0, 0.13f); t.set(1, 0.63f); t.set(2, 0.88f);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) t.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0.010497119277715683f && r[100] == -0.02700124680995941f && l[1499] == -0.12978053092956543f &&
+              l[2000] == -0.3038193881511688f && r[2010] == -0.00928798969835043f && l[2100] == -0.5823211669921875f &&
+              l[3000] == -0.42892587184906006f && l[3600] == 0);
+        stock::Transient u; u.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.9f}, {1, 0.3f}, {2, 0.2f}, {3, 0.8f}}) u.set(n, v);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) u.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0.34469306468963623f && l[100] == -1.0f && r[100] == -0.6141830682754517f && l[2000] == -0.9976050853729248f &&
+              r[2010] == -0.030544402077794075f && r[2100] == -0.9702591896057129f && r[3000] == -0.7814046144485474f);
+        stock::Transient w; // the values before prepare, as the insert sets them
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.9f}, {1, 0.3f}, {2, 0.2f}, {3, 0.8f}}) w.value[n] = v;
+        w.prepare(44100);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) w.process(&l[i], &r[i], 64, true);
+        KnobAir a;
+        const float v[5] {0.9f, 0.3f, 0.2f, 0.8f, 1.0f};
+        a.start(14, v, 5);
+        std::vector<float> l2, r2;
+        bursts(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(KnobAir::decoded(14) && l2 == l && r2 == r);
+    }
+    { // Limiter at Gain 0.6 (+16.8 dB), Ceiling 0.8 (-4.9 dB), Release 0.3 on the same bursts (Air::H3M::Maximizer
+      // run on the Mac after the 'limt' message AirLimiter sends it); KnobAir in pieces of 128 frames plays the same
+        auto bursts = [](std::vector<float>& l, std::vector<float>& r) {
+            l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+            for (size_t i = 0; i < 1500; ++i) l[i] = float(0.3 * std::sin(double(i) * 0.05));
+            for (size_t i = 2000; i < 3500; ++i) l[i] = float(0.6 * std::sin(double(i) * 0.05));
+            for (size_t i = 0; i < 4096; ++i) r[i] = l[i] * 0.5f;
+        };
+        const float v[6] {0.6f, 0.8f, 0.0f, 0.3f, 0.0f, 0.0f};
+        stock::Maximizer m;
+        for (unsigned n = 0; n < 6; ++n) m.value[n] = v[n];
+        m.prepare(44100);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) m.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0 && r[100] == -0.2813911736011505f && l[700] == -0.026060769334435463f &&
+              l[1499] == -0.4281342625617981f && l[1510] == 0.00015734744374640286f && l[2000] == 0.00014082336565479636f &&
+              r[2010] == -0.23588933050632477f && l[2100] == -0.46939516067504883f && r[3000] == -0.26466280221939087f &&
+              l[3600] == 3.215702963643707e-05f);
+        KnobAir a;
+        a.start(12, v, 6);
+        std::vector<float> l2, r2;
+        bursts(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 128) a.process(&l2[i], &r2[i], 128);
+        CHECK(KnobAir::decoded(12) && l2 == l && r2 == r);
+    }
+    { // Amp Sim at stock run kf's e16-set values (Drive 0.5, SoftClip 0.76, Bass 0.13, Mid 0.63, Treble 0.88, CabModel
+      // 0.25: 1x12") on the same bursts (Air::H3M::AmpSimulator run on the Mac); KnobAir in pieces of 100 frames plays
+      // the same
+        auto bursts = [](std::vector<float>& l, std::vector<float>& r) {
+            l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+            for (size_t i = 0; i < 1500; ++i) l[i] = float(0.3 * std::sin(double(i) * 0.05));
+            for (size_t i = 2000; i < 3500; ++i) l[i] = float(0.6 * std::sin(double(i) * 0.05));
+            for (size_t i = 0; i < 4096; ++i) r[i] = l[i] * 0.5f;
+        };
+        const float v[11] {0.5f, 0.76f, 0.0f, 0.0f, 0.13f, 0.63f, 0.5f, 0.88f, 0.5f, 0.25f, 1.0f};
+        stock::AmpSimulator m;
+        for (unsigned n = 0; n < 11; ++n) m.value[n] = v[n];
+        m.prepare(44100);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) m.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0.06994640082120895f && r[100] == -0.08460615575313568f && l[700] == -0.0968773290514946f &&
+              l[1499] == -0.014205891638994217f && l[1510] == 0.008153455331921577f && l[2000] == -0.001310367719270289f &&
+              r[2010] == 0.023551970720291138f && l[2100] == -0.23114372789859772f && r[3000] == -0.017072241753339767f &&
+              l[3600] == 0.03754332289099693f);
+        KnobAir a;
+        a.start(16, v, 11);
+        std::vector<float> l2, r2;
+        bursts(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(KnobAir::decoded(16) && l2 == l && r2 == r);
+    }
+    { // Pumper at Depth 0.76, Attack 0.13, Hold 0.63, Release 0.88, Shape 0.5, Speed 0.25 (a beat) on a constant, the
+      // transport at 120 BPM from 0 (Air::H3M::Pumper run on the Mac with the position in its settings each 64 frames):
+      // its count first runs out at 22050 frames, a beat in, and it pumps there; KnobAir in pieces of 100 frames, given
+      // the position at each, plays the same
+        const double bpf = 120.0 / 60.0 / 44100.0;
+        auto level = [](std::vector<float>& l, std::vector<float>& r) { l.assign(48000, 0.5f); r.assign(48000, -0.25f); };
+        stock::Pumper p; p.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.76f}, {1, 0.13f}, {2, 0.63f}, {3, 0.88f}, {4, 0.5f}, {5, 0.5f}, {6, 0.25f}}) p.set(n, v);
+        level(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) p.process(&l[i], &r[i], 64, double(i) * bpf, 0);
+        CHECK(l[22050] == 0.5f && l[22051] == 0.4964984059333801f && r[22100] == -0.17665784060955048f &&
+              l[23000] == 0.03346509113907814f && l[40000] == 0.3889410197734833f && l[44101] == 0.4564656913280487f &&
+              r[44200] == -0.1208597794175148f && l[47000] == 0.033467311412096024f);
+        KnobAir a;
+        const float v[7] {0.76f, 0.13f, 0.63f, 0.88f, 0.5f, 0.5f, 0.25f};
+        a.start(13, v, 7);
+        std::vector<float> l2, r2;
+        level(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) {
+            a.position(double(i) * bpf);
+            a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        }
+        CHECK(KnobAir::decoded(13) && l2 == l && r2 == r);
     }
     for (unsigned fx : {15u, 17u, 19u, 21u, 22u}) {
         const float phaser[7] {0.25f, 0.5f, 0.63f, 0.5f, 0.0f, 0.13f, 0.76f}, flanger[5] {0.25f, 0.5f, 0.13f, 0.5f, 0.76f};
@@ -13037,6 +13198,7 @@ void run_all() {
     pad_mute_lane();
     layouts();
     host_sequencer();
+    stock_knob_on_time();
     solo_empty_track();
     audition_level_host();
     drum_racks();

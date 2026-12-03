@@ -52,6 +52,34 @@ struct VintagePhaser {
     void process(float* l, float* r, unsigned n, bool start, bool end);
 };
 
+// AIR Amp Sim (Air::H3M::AmpSimulator). Parameters: Drive, SoftClip, TopBoost, Bias, Bass, Mid, MidFreq, Treble,
+// Output, CabModel, Stereo (the plug-in's eleven), then the cabinet's twelve, which CabModel sets from the stock app's
+// table of eleven models. Each side (Mode Mono: the left on both): two clipping stages x^3 / 12 within +-2, each in a
+// one-pole at 60 Hz and a low pass that Drive and SoftClip close; a peak band at 5.5 kHz (TopBoost) between them;
+// a soft clip after; Bass, Mid and Treble; then the cabinet: four 2-pole state-variable filters and two taps of a
+// 10 ms line, x Output.
+struct AmpSimulator {
+    struct Side {
+        float c0 = 0, a80 = 0, b120 = 0, b140 = 0, e0 = 0, aa0 = 0, d100 = 0, bass = 0, m1 = 0, m2 = 0, t1 = 0, t2 = 0;
+        float h1 = 0, h2 = 0, k1 = 0, k2 = 0, p1 = 0, p2 = 0, last = 0;
+    };
+    float rate = 44100, inv = 0, k = 0;
+    float value[23] {0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.1f, 1.0f};
+    bool stereo = true, changed = false, gliding = false;
+    float drive_to = 0, drive = 0, top_to = 0, top = 0, a_to = 0, a = 0, b_to = 0, b = 0, out_to = 0, out = 0;
+    float lp_to = 0, lp = 0, bias_to = 0, bias = 0, norm = 1, hi = 0, lo = 0;
+    float drive_step = 0, top_step = 0, a_step = 0, b_step = 0, out_step = 0, lp_step = 0; // call-wide
+    float w60 = 0, w5500 = 0, bass_gain = 0, bass_c = 0, mid_gain = 0, mid_c = 0, treble_c = 0;
+    float hp_c = 0, hp_d = 0, cab_c = 0, cab_d = 0, cab_bp = 0, cab_hp = 0, taps_gain = 0, peak_c = 0, peak_d = 0;
+    int tap1 = 1, tap2 = 1, size = 0, w = 0;
+    Side side[2];
+    std::vector<float> ring; // left and right a frame
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
 // AIR Tube Drive (Air::H3M::TubeDrive). Parameters: Drive, Headroom, Saturation, Output. Each side: the input
 // with three times its high part above a one-pole (Saturation's cutoff) added, x the drive gain, less 0.22, held
 // within +-2 and through x + x^3 (-0.1025 + 0.002914 x^2); its DC taken out at 250 / rate; x the output gain, then a
@@ -86,6 +114,29 @@ struct Ensemble {
     void process(float* l, float* r, unsigned n, bool start);
 };
 
+// AIR Multi-Chorus (Air::H3M::MultiChorus). Parameters: Rate, Depth, PreDelay, Width, LowCut, Mode (Voices: 2, 4 or
+// 6), LfoWave, Mix. Each side into its own line (55 ms) through a 2-pole low cut; two, four or six heads (each side's
+// own) read it at PreDelay plus Depth x an LFO shape (a smoothed triangle, or the triangle with LfoWave off), their
+// speeds set every 32 frames; the heads' sums through a one-pole at 1.45, spread by Width, under the dry sound.
+struct MultiChorus {
+    float rate = 44100, inv = 0, k = 0, k32 = 0;
+    float value[8] {0.5f, 0.5f, 0.5f, 1.0f, 0.0f, 0.5f, 1.0f, 0.5f};
+    int mode = 1, mode_was = 1, count = 1, size = 0, at = 0;
+    bool wave = true, wave_was = true, changed = false, gliding = false;
+    float depth_to = 0, delay_to = 0, width_to = 0, low_to = 0, dry_to = 1, wet_to = 0; // targets
+    float depth = 0, delay = 0, width = 0, low = 0, dry = 1, wet = 0, gain = 0;          // now
+    float gain_step = 0, width_step = 0, dry_step = 0, wet_step = 0;                   // call-wide
+    float phase = 0, step = 0, offset = 0.4f, inner = 1;
+    float lc[4] {}, hs[2] {};
+    int read[6] {};
+    float frac[6] {}, speed[6] {};
+    std::vector<float> line[2];
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
 // AIR Noise Gate (Air::H3M::NoiseGate). Parameters: Threshold, Attack, Hold, Release, Depth, Denoise Filter,
 // Denoise Threshold. The gain opens while the sides' mean level is above the threshold (then 6 dB lower until Hold
 // runs out), rising by a step a frame (Attack), falling by a factor (Release), never under Depth. The Denoise Filter
@@ -98,6 +149,71 @@ struct NoiseGate {
     void prepare(float rate);
     void set(unsigned n, float v);
     void process(float* l, float* r, unsigned n);
+};
+
+// AIR Transient (Air::H3M::Transient). Parameters: Attack, AttackLength, Sustain, Output, Limit (the plug-in's five),
+// then the part's own FastEnv, SlowEnv, Smooth, HPFilterCutoff, Curve and SustainHPFilterCutoff (at their defaults in
+// every Knob FX state). Two level detectors: both sides through two 2-pole high passes (HPFilterCutoff), and through
+// one more (SustainHPFilterCutoff's Q), each held at its peak (Smooth) under a fast and a slow envelope. The fast over
+// the slow of the first raises (Attack above 0.5) or lowers the gain at a hit; the slow over the fast of the second
+// does the same to the tail (Sustain). Output's gain, then Limit clips each side at 1.
+struct Transient {
+    struct Stage { float s[4] {}; }; // the last input (+ 1e-8) and three states; the output is the third
+    float rate = 44100, inv = 0, k = 0;
+    float value[11] {0.5f, 0.5f, 0.5f, 0.5f, 1.0f, 0.5f, 0.8f, 0.8f, 0.5f, 0.35f, 0.05f};
+    bool lower = false, limit = true; // Attack under 0.5; Limit on
+    float amount = 0, sus_to = 0.5f, sus = 0.5f, sus_step = 0, out_to = 1, out = 1, slope = 0.415f, cutoff = 0;
+    float a_fast = 0, a_slow = 0, s_fast = 0, s_slow = 0, smooth = 0;
+    float hold[2] {1, 1}, env[2] {}, senv[2] {}; // the peak holds; the attack's and the sustain's fast and slow
+    float g1 = 0, q1 = 1.5f, k1 = 0, g2 = 0, q2 = 1.5f, k2 = 0;
+    Stage hp[4], sh[2]; // HPFilterCutoff's: left, left again, right, right again; SustainHPFilterCutoff's: left, right
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
+// AIR Pumper (Air::H3M::Pumper). Parameters: Depth, AttackTime, HoldTime, ReleaseTime, ReleaseShape, Shift (Trigger
+// Offset), Speed. A gain that drops to (1 - Depth)^2 (Attack), holds, and comes back up on a curve (Release, Release
+// Shape), started on the host's beat grid: every 1 / Speed beats of the transport's position (Speed 0.25 .. 12 a
+// beat), Shift's -100 .. 100 ms later. The host gives the transport's position in beats.
+struct Pumper {
+    float rate = 44100, fpb = 22050; // frames a beat
+    double bpm = 120, bpf = 120.0 / 60.0 / 44100.0;
+    float value[7] {0.8f, 0.05f, 0.1f, 0.6f, 0.1f, 0.5f, 0.3f};
+    int state = 3;
+    int32_t elapsed = 10000000; // frames since the last pump
+    int64_t count = 22050;      // frames to the next look at the beat grid
+    float phase = 1, gain = 1, span = 1, base = 0, depth = 0, inc[4] {}, shape = 1, speed = 1, shift = 0;
+    float least = 1, from = 0, to = 0, t = 0; // the attack's lowest; the release's step: from, to, the way between
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void tempo(double bpm);
+    void jump(double pos); // the host's position moved (or the transport started): the grid read again
+    // `pos`: the position at the start of the stock app's 64-frame call these frames are in, `first` their place in it.
+    void process(float* l, float* r, unsigned n, double pos, unsigned first);
+
+private:
+    int64_t until(double pos, unsigned i) const;
+};
+
+// AIR Limiter (Air::H3M::Maximizer in its limiter mode, as the stock app's AirLimiter makes it). Parameters: Gain,
+// Ceiling, LookAhead, Release, Knee, LF Mono. The input x Gain (-12 .. 36 dB), its side's lows under 1 Hz moved to the
+// mid (LF Mono off), into a ring of 22 ms and a call. Each call, from its last frame back, the larger side's peak held
+// with a fall of 1 - exp(-4447 / rate) a frame; the gain 1 / that peak where it is above 1, taken at once when lower
+// and followed at Release's rate when higher, on the sound 8 frames back, x Ceiling (-24 .. 0 dB, less 0.1 dB). Made
+// as Knob FX sets it: LookAhead, Knee and LF Mono at 0 (no Knob FX knob changes them).
+struct Maximizer {
+    float inv = 0, k = 0;
+    float value[6] {0.25f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f};
+    float gain_to = 1, gain = 1, ceil_to = 1, ceil = 1, gain_step = 0, ceil_step = 0; // targets, now, steps a frame
+    float release = 0, rel = 0, cur = 1, fall = 0, lf = 0, lp[2] {}, fade = 0;
+    int size = 0, w = 0, ahead = 8, from = 8, to = 8; // the ring's size and write place; the read places
+    std::vector<float> bl, br;
+    float env[64] {};
+    void reserve(float rate);
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start); // n at most 64: the stock app's call
 };
 
 // AIR Soft Clipper (Air::H3M::SoftClipper). Parameters: Drive, Curve (Shape), PostGain, Mix, OutLevel, ADAA,
@@ -319,6 +435,10 @@ public:
     KnobAir(); // sized for 96 kHz: no allocation after
     void prepare(float rate);
     void tempo(double bpm); // the host's tempo (tempo-synced effects)
+    // The transport's position in beats at the next frame while it plays (the stock app's AirEffect host gives its
+    // playhead each block); otherwise the insert's own count goes on at the tempo. A move of more than 0.01 beats from
+    // that count reads the beat grid again (Pumper).
+    void position(double beats);
     // The effect and its values (count of them): the part set to them and its state cleared.
     void start(unsigned fx, const float* values, unsigned count);
     void set(unsigned n, float v);
@@ -330,15 +450,20 @@ public:
 private:
     unsigned fx = ~0u, phase64 = 0;
     float rate = 44100;
-    double bpm_ = 120;
+    double bpm_ = 120, pos_ = 0; // pos_: the beats at the next frame
     bool ringing_ = false;
     VintageFlanger flanger;
     VintagePhaser phaser;
     TubeDrive tube;
     Ensemble ensemble;
+    MultiChorus chorus;
     NoiseGate gate;
+    Transient transient;
+    Pumper pumper;
     SoftClipper clipper;
     SaturationFilter bp;
+    Maximizer limiter;
+    AmpSimulator amp;
     FinalDelay delay;
     SpringReverb spring;
     DiffusorDelay diff;
