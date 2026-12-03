@@ -12541,6 +12541,26 @@ void stock_pad_fx_effects() {
     }
 }
 
+// The Knob FX insert's Akai plug-ins (engine/stock_akai.h): Auto-Pan at DryWet 0.88 and Rate 1 on impulses, the frames
+// as the stock app's Autopan and AkaiInsertEffect give them (their code run on the Mac), one 64-frame block late; in
+// pieces of 100 frames the same.
+void stock_knob_akai() {
+    using stock::KnobAir;
+    CHECK(KnobAir::decoded(24) && stock::KnobAkai::decoded(24) && !stock::KnobAkai::decoded(22));
+    for (unsigned piece : {64u, 100u}) {
+        std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+        l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+        KnobAir a; a.prepare(44100);
+        const float v[2] {0.88f, 1.0f};
+        a.start(24, v, 2);
+        for (size_t i = 0; i < l.size(); i += piece) a.process(&l[i], &r[i], unsigned(std::min<size_t>(piece, l.size() - i)));
+        unsigned nonzero = 0;
+        for (size_t i = 0; i < l.size(); ++i) nonzero += (l[i] != 0) + (r[i] != 0);
+        CHECK(nonzero == 4 && l[64] == 0.1420000046491623f && r[1064] == 0.0966159924864769f &&
+              l[3064] == 0.1812373697757721f && r[3064] == -0.0987626388669014f);
+    }
+}
+
 // The Knob FX insert's AIR effects (engine/stock_air.h): Phaser at its defaults (Ninety) and at Tron, Feedback 0.7,
 // Tube Drive, Ensemble, Delay, Diff Delay, Spring Reverb and Noise Gate, an impulse each side, the frames as the stock app's parts give them (their code run on the Mac);
 // the insert in pieces of any size plays as in the stock app's 64-frame calls.
@@ -13087,6 +13107,7 @@ int main() {
     stock_pad_fx_values();
     stock_pad_fx_effects();
     stock_knob_air();
+    stock_knob_akai();
     stock_pad_vocal();
     stock_knob_fx_list();
     mpc_project_save_sample_names();
