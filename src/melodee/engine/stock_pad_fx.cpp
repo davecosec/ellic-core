@@ -430,7 +430,7 @@ void PadFxBank::VintageFlanger::prepare(float r) {
     y1 = y2 = dc = 0;
     coef = inv * 16000.0f;
     length = 2 * int(rate * 0.015f);
-    line.assign(size_t(length) + 2, 0.0f);
+    line.assign(std::size_t(length) + 2, 0.0f);
     at = 1;
     phase = 0;
     delay = base;
@@ -470,8 +470,8 @@ void PadFxBank::VintageFlanger::process(float* l, float* r, unsigned n, bool sta
         dc = fma(smooth, fma(feedback, y1, -dc), dc);
         float fb = fma(feedback, y1, -dc);
         float x0 = l[i], x1 = r[i];
-        line[size_t(at)] = fma(x1, gain_cur, fb);
-        line[size_t(at - 1)] = fma(gain_cur, x0, fb);
+        line[std::size_t(at)] = fma(x1, gain_cur, fb);
+        line[std::size_t(at - 1)] = fma(gain_cur, x0, fb);
         gain_cur += gain_step;
         float p = phase + inc;
         if (p > 1.0f) p -= 1.0f;
@@ -481,10 +481,10 @@ void PadFxBank::VintageFlanger::process(float* l, float* r, unsigned n, bool sta
         float frac = delay - std::trunc(delay);
         int back = at - 1 + 2 * int(delay);
         if (back - length >= 0) back -= length;
-        const float* d = &line[size_t(back)];
+        const float* d = &line[std::size_t(back)];
         at -= 2;
         float dl = fma(frac, d[2] - d[0], d[0]), dr = fma(frac, d[3] - d[1], d[1]);
-        if (at < 0) { line[size_t(length) + 1] = line[1]; line[size_t(length)] = line[0]; at = length - 1; }
+        if (at < 0) { line[std::size_t(length) + 1] = line[1]; line[std::size_t(length)] = line[0]; at = length - 1; }
         float held = std::fmax(y1, floor);
         float s = (((1e-8f - y2) + dl) + dr) - held - held;
         y1 = fma(coef, s, held);
@@ -511,7 +511,7 @@ void PadFxBank::VintageChorus::prepare(float r) {
     coef = rate > 64000.0f ? fma(inv, 33290.0f, 0.029f) : fma(inv, 19051.0f, 0.24f);
     coef_lfo = inv * 200.0f;
     length = int(rate * 0.012f);
-    line.assign(size_t(length) + 3, 0.0f);
+    line.assign(std::size_t(length) + 3, 0.0f);
     changed = glide = false;
     lfo = 0;
     for (unsigned c = 0; c < 2; ++c) { dry[c] = dry_to[c]; wet[c] = wet_to[c]; }
@@ -575,16 +575,16 @@ void PadFxBank::VintageChorus::process(float* l, float* r, unsigned n, bool star
         float t = d - std::trunc(d);
         int back = int(d) + pos;
         if (back - length >= 0) back -= length;
-        const float* y = &line[size_t(back)];
+        const float* y = &line[std::size_t(back)];
         at = pos - 1;
         float a = fma(y[0], 2.0f, fma(y[2], 4.0f, -y[3]));
         a = fma(-y[1], 5.0f, a);
         a = fma(t, fma(y[1] - y[2], 3.0f, y[3] - y[0]), a);
         float o = fma(t, fma(t, a, y[2] - y[0]), y[1] + y[1]) * g;
         if (at < 0) {
-            line[size_t(length) + 2] = line[2];
-            line[size_t(length) + 1] = line[1];
-            line[size_t(length)] = line[0];
+            line[std::size_t(length) + 2] = line[2];
+            line[std::size_t(length) + 1] = line[1];
+            line[std::size_t(length)] = line[0];
             at = length - 1;
         }
         l[i] = fma(dry[0], x0, o * wet[0]);
@@ -597,7 +597,7 @@ void PadFxBank::VintageChorus::process(float* l, float* r, unsigned n, bool star
         s[1] = n1;
         s[2] = fma(coef, u, s[2]);
         s[3] = fma(coef, s[2], s[3]);
-        line[size_t(at)] = s[3];
+        line[std::size_t(at)] = s[3];
     }
 }
 
@@ -609,7 +609,7 @@ void PadFxBank::VintageChorus::process(float* l, float* r, unsigned n, bool star
 // mixed across by 1 - Stereo Width (0.5), x 0.25. Lengths are Dattorro's at 29761 Hz scaled to the rate.
 void PadFxBank::DattorroReverb::prepare(float rate, bool buffers) {
     inv = 1.0f / rate;
-    auto size = [&](Line& l, int n) { l.d.assign(buffers ? size_t(n) : 0, 0.0f); l.at = 0; };
+    auto size = [&](Line& l, int n) { l.d.assign(buffers ? std::size_t(n) : 0, 0.0f); l.at = 0; };
     size(pre, int(unsigned(rate * 0.25f)));
     static const float seconds[12] {0.00477134482935071f, 0.0035953090991824865f, 0.012734786607325077f,
                                     0.009307482279837132f, 0.02257988601922989f, 0.06048183515667915f,

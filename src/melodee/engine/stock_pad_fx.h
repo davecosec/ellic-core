@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -127,8 +128,8 @@ private:
             int at = 0;
             int size() const { return int(d.size()); }
             void step() { at = at + 1 < size() ? at + 1 : 0; }
-            float back(int n) const { int r = at - n; return d[size_t(r < 0 ? r + size() : r)]; }
-            void put(float v) { d[size_t(at)] = v; step(); }
+            float back(int n) const { int r = at - n; return d[std::size_t(r < 0 ? r + size() : r)]; }
+            void put(float v) { d[std::size_t(at)] = v; step(); }
         };
         float inv = 0, value[11] {0.25f, 0.5f, 0.5f, 0.5f, 0.75f, 0.5f, 0.5f, 0.0f, 0.0f, 0.5f, 1.0f};
         float g[4] {}, pre_lo = 0, pre_hi = 0, damp_lo = 0, damp_hi = 0, decay = 0;
