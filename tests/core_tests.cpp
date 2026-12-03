@@ -12331,6 +12331,61 @@ void stock_compressor() {
     CHECK(same == in);
 }
 
+// The Compressor's Color stage (engine/stock_comp.h, engine/stock_vibrato.h): the lows split at 100 Hz and driven
+// (1.05 + 1.25 Amount), the highs past it, then the wow (Air::H3M::DoubleVibrato) moving a delay of 1 .. 36 frames at
+// 40 %; its random numbers seeded, so two runs with one seed are equal; the LFOs' wave as the stock app's table.
+void stock_compressor_color() {
+    auto gain_db = [](float hz, bool color, uint64_t seed, std::vector<float>* out) {
+        stock::ColorCompressor comp;
+        stock::CompValues d;
+        d.color = color ? 1.0f : 0.0f;
+        comp.set(d);
+        comp.prepare(44100, stock::ColorCompressor::block);
+        comp.set_seed(seed);
+        std::vector<float> l(88200), r;
+        for (size_t n = 0; n < l.size(); ++n) l[n] = 0.1f * std::sin(float(n) * 6.2831853f * hz / 44100.0f);
+        r = l;
+        const std::vector<float> in = l;
+        for (size_t s = 0; s < l.size(); s += 100) comp.process(&l[s], &r[s], unsigned(std::min<size_t>(100, l.size() - s)));
+        double a = 0, b = 0;
+        for (size_t n = 44100; n < l.size(); ++n) { a += double(l[n]) * l[n]; b += double(in[n]) * in[n]; }
+        if (out) *out = l;
+        return 10 * std::log10(a / b);
+    };
+    std::vector<float> one, two, three;
+    CHECK(std::fabs(gain_db(5000, false, 1, nullptr) + 0.77) < 0.02);
+    CHECK(std::fabs(gain_db(5000, true, 1, &one) + 1.71) < 0.02); // the saturator at Color's mix and drive
+    CHECK(std::fabs(gain_db(40, true, 1, nullptr) + 0.04) < 0.05);  // the lows driven
+    gain_db(5000, true, 1, &two);
+    gain_db(5000, true, 2, &three);
+    CHECK(one == two && one != three);
+    const auto& w = stock::DoubleVibrato::wave();
+    CHECK(w[0] == 0 && w[1250] == -0.71875f && w[2500] == -1.0f && w[7500] == 1.0f && w[5000] == 0);
+    // The wow alone at the Compressor's settings: a 100 Hz sine delayed by 1 .. 36 frames (the phase over 10 ms).
+    stock::DoubleVibrato v;
+    v.set(5, 0);
+    v.set(9, 1);
+    v.set(0, 0.34f);
+    v.prepare(44100, 128);
+    std::vector<float> l(441000), r;
+    for (size_t n = 0; n < l.size(); ++n) l[n] = std::sin(float(n) * 0.0142476f);
+    r = l;
+    for (size_t s = 0; s < l.size(); s += 128) v.process(&l[s], &r[s], 128);
+    double lo = 1e9, hi = -1e9;
+    for (size_t s = 44100; s + 441 < l.size(); s += 441) {
+        double c = 0, q = 0;
+        for (size_t n = s; n < s + 441; ++n) {
+            const double ph = double(n) * 0.0142476;
+            c += l[n] * std::sin(ph);
+            q += l[n] * std::cos(ph);
+        }
+        const double d = -std::atan2(q, c) / 0.0142476;
+        lo = std::min(lo, d);
+        hi = std::max(hi, d);
+    }
+    CHECK(lo > -0.5 && lo < 2 && hi > 30 && hi < 37 && l == r);
+}
+
 // The stock app's Knob FX list (engine/stock_knob_fx.h, stock run kf): its 28 effects, each insert's state as the stock
 // app writes it (an AIR effect's, a list of named values and JUCE's XML), the cards' text at the values read on its
 // screen, the entries sharing AIR Reverb told apart, and the filters' frequencies as the pad filter's cutoff.
@@ -12761,6 +12816,7 @@ int main() {
     stock_pad_sound();
     flex_beat_state();
     stock_compressor();
+    stock_compressor_color();
     stock_pad_fx_values();
     stock_pad_fx_effects();
     stock_pad_vocal();

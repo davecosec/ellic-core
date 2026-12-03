@@ -4357,7 +4357,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         peaks(0);
         stock_comp->process(master_l, master_r, frames);
         peaks(2);
-        comp_meter[4].store(stock_comp->gain_now(), std::memory_order_relaxed);
+        comp_meter[4].store(stock_comp->gain_last(), std::memory_order_relaxed);
     } else {
         comp.process(master_l, master_r, frames); // the master compressor (Shift + Pad 5), before main volume
     }

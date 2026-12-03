@@ -333,7 +333,7 @@ public:
     void use_stock_pad_fx();
     bool stock_pad_fx_on() const { return stock_pad != nullptr; }
     // Its page's meters: n 0-1 the input's peaks (left, right), 2-3 the output's, falling 60 dB a second; 4 the gain
-    // taken, the lowest of the last block (1: none).
+    // taken as the stock app's page reads it, the last frame's gain from the curve (1: none).
     float stock_comp_meter(unsigned n) const { return n < 5 ? comp_meter[n].load(std::memory_order_relaxed) : 0.0f; }
     bool stock_pads_on() const { return stock_pads; }
     bool stock_flex_on() const { return stock_flex != nullptr; }
