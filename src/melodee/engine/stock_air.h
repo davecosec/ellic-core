@@ -86,6 +86,20 @@ struct Ensemble {
     void process(float* l, float* r, unsigned n, bool start);
 };
 
+// AIR Noise Gate (Air::H3M::NoiseGate). Parameters: Threshold, Attack, Hold, Release, Depth, Denoise Filter,
+// Denoise Threshold. The gain opens while the sides' mean level is above the threshold (then 6 dB lower until Hold
+// runs out), rising by a step a frame (Attack), falling by a factor (Release), never under Depth. The Denoise Filter
+// (a band-split detector and a high shelf; off in every Knob FX state, no knob sets it) is not made.
+struct NoiseGate {
+    float rate = 44100;
+    float value[7] {0.6f, 0.25f, 0.25f, 0.25f, 1.0f, 0.0f, 0.5f};
+    float open = 1, close = 1, attack = 1, release = 0, floor = 0, thr = 1, gain = 1;
+    int hold = 0, count = 0;
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n);
+};
+
 // The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
 // own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
 // the sound through; their caller plays Melodee's stand-in.
@@ -108,6 +122,7 @@ private:
     VintagePhaser phaser;
     TubeDrive tube;
     Ensemble ensemble;
+    NoiseGate gate;
 };
 
 } // namespace melodee::stock

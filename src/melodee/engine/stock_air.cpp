@@ -472,13 +472,66 @@ void Ensemble::process(float* l, float* r, unsigned n, bool start) {
     }
 }
 
+// Noise Gate (Air::H3M::NoiseGate, ctor 0x4108880, setParameter 0x4108900, prepare 0x4108b80, process 0x41081c0 in the
+// stock app), its Denoise Filter off. Threshold -120 + 120 v dB opens the gate; while open (and for Hold, 1000 v ms
+// after) the threshold is 6 dB lower. Open: the gain rises by 1 / (Attack's frames) a frame (Attack 0.01 x 100000^v
+// ms; one frame or less: at once); closed: x exp(-1000 ln 10 / (Release x rate)) a frame (Release 3000^v ms: -20 dB a
+// Release); never under Depth (-120 v dB) or over 1. Both sides x the gain.
+void NoiseGate::prepare(float r) {
+    rate = r;
+    for (unsigned n = 0; n < 7; ++n) set(n, value[n]);
+    thr = close;
+    count = 0;
+    gain = 1;
+}
+
+void NoiseGate::set(unsigned n, float v) {
+    if (n >= 7) return;
+    value[n] = v;
+    switch (n) {
+    case 0: {
+        float db = fma(120.0f, v, -120.0f);
+        open = expf_(db * 0.05f * 2.3025851f);
+        close = expf_((db - 6.0f) * 0.05f * 2.3025851f);
+        break;
+    }
+    case 1: {
+        float f = expf_(v * 11.512925f) * 0.01f * rate;
+        attack = f >= 999.99994f ? 999.99994f / f : 1.0f;
+        break;
+    }
+    case 2: hold = int(double(std::floor(rate * 0.001f * fma(1000.0f, v, 0.0f))) + 0.5); break;
+    case 3: {
+        float f = expf_(v * 8.0063677f) * rate;
+        release = f * 0.001f > 0.0f ? expf_(-2302.585f / f) : 0.0f;
+        break;
+    }
+    case 4: floor = expf_(fma(-120.0f, v, 0.0f) * 0x1.d791c6p-4f); break;
+    default: break;
+    }
+}
+
+void NoiseGate::process(float* l, float* r, unsigned n) {
+    for (unsigned i = 0; i < n; ++i) {
+        const float level = (std::fabs(r[i]) + std::fabs(l[i])) * 0.5f;
+        int w = thr < level ? hold : count;
+        if (w < 0) { gain *= release; thr = open; }
+        else { gain += attack; thr = close; }
+        count = w - 1;
+        if (floor > gain) gain = floor;
+        if (gain > 1.0f) gain = 1.0f;
+        l[i] = gain * l[i];
+        r[i] = r[i] * gain;
+    }
+}
+
 // The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
 // plays it, on the stock app's 64-frame grid.
 namespace {
-enum : unsigned { KnobTubeDrive = 17, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobNoiseGate = 15, KnobTubeDrive = 17, KnobEnsemble = 19, KnobPhaser = 21, KnobFlanger = 22 };
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return fx == KnobNoiseGate || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobPhaser || fx == KnobFlanger; }
 
 KnobAir::KnobAir() { prepare(96000); prepare(44100); }
 
@@ -488,6 +541,7 @@ void KnobAir::prepare(float r) {
     phaser.prepare(r);
     tube.prepare(r);
     ensemble.prepare(r);
+    gate.prepare(r);
     phase64 = 0;
 }
 
@@ -505,6 +559,9 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobEnsemble) {
         for (unsigned n = 0; n < 6 && n < count; ++n) ensemble.value[n] = values[n];
         ensemble.prepare(rate);
+    } else if (fx == KnobNoiseGate) {
+        for (unsigned n = 0; n < 7 && n < count; ++n) gate.value[n] = values[n];
+        gate.prepare(rate);
     }
     phase64 = 0;
 }
@@ -514,6 +571,7 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobPhaser) phaser.set(n, v);
     else if (fx == KnobTubeDrive) tube.set(n, v);
     else if (fx == KnobEnsemble) ensemble.set(n, v);
+    else if (fx == KnobNoiseGate) gate.set(n, v);
 }
 
 void KnobAir::process(float* l, float* r, unsigned n) {
@@ -525,7 +583,8 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         if (fx == KnobFlanger) flanger.process(l + at, r + at, m, start);
         else if (fx == KnobPhaser) phaser.process(l + at, r + at, m, start, end);
         else if (fx == KnobTubeDrive) tube.process(l + at, r + at, m, start);
-        else ensemble.process(l + at, r + at, m, start);
+        else if (fx == KnobEnsemble) ensemble.process(l + at, r + at, m, start);
+        else gate.process(l + at, r + at, m);
         phase64 = end ? 0 : phase64 + m;
         at += m;
     }

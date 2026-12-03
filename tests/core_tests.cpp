@@ -12514,11 +12514,11 @@ void stock_pad_fx_effects() {
 }
 
 // The Knob FX insert's AIR effects (engine/stock_air.h): Phaser at its defaults (Ninety) and at Tron, Feedback 0.7,
-// Tube Drive and Ensemble, an impulse each side, the frames as the stock app's parts give them (their code run on the Mac);
+// Tube Drive, Ensemble and Noise Gate, an impulse each side, the frames as the stock app's parts give them (their code run on the Mac);
 // the insert in pieces of any size plays as in the stock app's 64-frame calls.
 void stock_knob_air() {
     using stock::KnobAir;
-    CHECK(KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && !KnobAir::decoded(9) && !KnobAir::decoded(0));
+    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && !KnobAir::decoded(9) && !KnobAir::decoded(0));
     auto impulse = [](std::vector<float>& l, std::vector<float>& r) {
         l.assign(4096, 0.0f); r.assign(4096, 0.0f); l[0] = 1; r[1000] = 0.5f;
     };
@@ -12550,17 +12550,26 @@ void stock_knob_air() {
         CHECK(l[0] == 0.43748903274536133f && r[0] == 0 && l[1052] == 0.036244846880435944f && r[1052] == 0.03624486178159714f &&
               l[1104] == 0.004826992284506559f && r[1000] == 0.21478921175003052f && l[3000] == 8.063897780630214e-07f);
     }
-    for (unsigned fx : {17u, 19u, 21u, 22u}) {
+    { // Noise Gate at Threshold 0.9, Attack 0.3, Hold 0.05, Release 0.2, Depth 0.5 on a sine that stops (its code run on the Mac)
+        stock::NoiseGate g; g.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.9f}, {1, 0.3f}, {2, 0.05f}, {3, 0.2f}, {4, 0.5f}}) g.set(n, v);
+        l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+        for (size_t i = 0; i < 2000; ++i) { l[i] = float(0.3 * std::sin(double(i) * 0.05)); r[i] = l[i] * 0.5f; }
+        g.process(l.data(), r.data(), 4096);
+        CHECK(l[3] == 0.04343758523464203f && r[3] == 0.021718792617321014f && l[40] == 0.1790333390235901f &&
+              l[1999] == -0.0001646492164582014f && l[3000] == 0 && r[2500] == 0);
+    }
+    for (unsigned fx : {15u, 17u, 19u, 21u, 22u}) {
         const float phaser[7] {0.25f, 0.5f, 0.63f, 0.5f, 0.0f, 0.13f, 0.76f}, flanger[5] {0.25f, 0.5f, 0.13f, 0.5f, 0.76f};
         const float* values = fx == 22 ? flanger : phaser;
         std::vector<float> l2, r2;
         KnobAir a, b;
-        const unsigned count = fx == 21 ? 7 : fx == 22 ? 5 : fx == 19 ? 6 : 4;
+        const unsigned count = fx == 21 || fx == 15 ? 7 : fx == 22 ? 5 : fx == 19 ? 6 : 4;
         a.start(fx, values, count); b.start(fx, values, count);
         impulse(l, r); impulse(l2, r2);
         for (size_t i = 0; i < l.size(); i += 64) a.process(&l[i], &r[i], 64);
         for (size_t i = 0; i < l2.size();) { unsigned n = unsigned(std::min<size_t>(37, l2.size() - i)); b.process(&l2[i], &r2[i], n); i += n; }
-        CHECK(l == l2 && r == r2 && l[0] != 1.0f);
+        CHECK(l == l2 && r == r2 && (fx == 15 || l[0] != 1.0f));
     }
 }
 
