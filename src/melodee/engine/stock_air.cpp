@@ -280,13 +280,96 @@ void VintagePhaser::process(float* l, float* r, unsigned n, bool start, bool end
     }
 }
 
+// Tube Drive (Air::H3M::TubeDrive, ctor 0x4157270, setParameter 0x41572f0, prepare 0x4157530, process 0x4156ee0 in the
+// stock app). Drive d = v (v^2 + 0.5); Headroom h sets e = exp(2 - 4 h): drive gain 24 e (0.072 + 2 d h), output
+// gain exp(4.6 (Output - 0.5)) x 0.27778 / e x (0.5 - log10(0.072 + d)) (below d 0.028: 0.15 / (0.072 + d));
+// Saturation s the one-pole at w = exp(9.9 - 4.38 s) / rate (the stock app's w (2 pi + 17.7 w (w - 1))) and the
+// second at that c (0.25 + 0.1599 c + c^2 (c^2 + 0.4452) - 0.862 c^3). Every value glides at 32 / rate of the way a
+// frame, the steps set once a call.
+namespace {
+// The stock app's one-pole coefficient from a frequency in cycles a frame.
+float one_pole(float w) { return fma(w - 1.0f, w * 17.7f, 6.2831855f) * w; }
+} // namespace
+
+void TubeDrive::prepare(float rate) {
+    inv = 1.0f / rate;
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    dc_coef = inv * 250.0f;
+    lp[0] = lp[1] = lp2[0] = lp2[1] = 0;
+    dc[0] = dc[1] = -0.21891f;
+    for (unsigned n = 0; n < 4; ++n) set(n, value[n]);
+    c = c_to; c2 = c2_to; drive = drive_to; out = out_to;
+}
+
+void TubeDrive::set(unsigned n, float v) {
+    if (n >= 4) return;
+    value[n] = v;
+    switch (n) {
+    case 0: {
+        float d = fma(v, v, 0.5f) * v;
+        float base = d + 0.072f;
+        float g = expf_((value[3] - 0.5f) * 4.6f) * post;
+        g *= d < 0x1.cac088p-6f ? 0.15f / base : 0.5f - float(std::log10(double(base)));
+        out_to = g;
+        drive_to = pre * fma(value[1], d + d, 0.072f);
+        break;
+    }
+    case 1: {
+        float e = expf_(fma(-v, 4.0f, 2.0f));
+        pre = e * 24.0f;
+        post = 0x1.1c71dp-2f / e;
+        set(0, value[0]);
+        break;
+    }
+    case 2: {
+        float w = one_pole(expf_(fma(-v, 4.38f, 9.9f)) * inv);
+        float w2 = w * w;
+        c_to = w;
+        c2_to = fma(-w2, w * 0.862f, fma(w2, w2 + 0.4452f, fma(w, 0.1599f, 0.25f))) * w;
+        break;
+    }
+    default: set(0, value[0]); break;
+    }
+}
+
+void TubeDrive::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        auto glide = [&](float& cur, float target, float& st) {
+            st = (target - cur) * k;
+            if (std::fabs(st) < 1e-6f) { st = 0; cur = target; }
+        };
+        glide(drive, drive_to, drive_step);
+        glide(out, out_to, out_step);
+        glide(c, c_to, c_step);
+        glide(c2, c2_to, c2_step);
+    }
+    auto side = [&](float in, unsigned ch) {
+        float x = in + 1e-8f;
+        lp[ch] = fma(x - lp[ch], c, lp[ch]);
+        float y = fma(fma(x - lp[ch], 3.0f, x), drive, -0.22f);
+        if (std::fabs(y) >= 2.0f) y = std::copysign(2.0f, y); // the stock app: bit 30 of the float set
+        float y2 = y * y;
+        y = fma(fma(y2, 0.002914f, -0.1025f), y2 * y, y);
+        dc[ch] = fma(y - dc[ch], dc_coef, dc[ch]);
+        y -= dc[ch];
+        lp2[ch] = fma(fma(y, out, -lp2[ch]), c2, lp2[ch]);
+        return fma(y, out, fma(-y, out, lp2[ch]) * 0.75f);
+    };
+    for (unsigned i = 0; i < n; ++i) {
+        l[i] = side(l[i], 0);
+        r[i] = side(r[i], 1);
+        drive += drive_step; out += out_step; c += c_step; c2 += c2_step;
+    }
+}
+
 // The Knob FX insert's AIR effects, by their list index (stock_knob_fx.h): the part alone, as the stock app's AirEffect
 // plays it, on the stock app's 64-frame grid.
 namespace {
-enum : unsigned { KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobTubeDrive = 17, KnobPhaser = 21, KnobFlanger = 22 };
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return fx == KnobTubeDrive || fx == KnobPhaser || fx == KnobFlanger; }
 
 KnobAir::KnobAir() { prepare(96000); prepare(44100); }
 
@@ -294,6 +377,7 @@ void KnobAir::prepare(float r) {
     rate = r;
     flanger.prepare(r);
     phaser.prepare(r);
+    tube.prepare(r);
     phase64 = 0;
 }
 
@@ -305,6 +389,9 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobPhaser) {
         for (unsigned n = 0; n < 7 && n < count; ++n) phaser.value[n] = values[n];
         phaser.prepare(rate);
+    } else if (fx == KnobTubeDrive) {
+        for (unsigned n = 0; n < 4 && n < count; ++n) tube.value[n] = values[n];
+        tube.prepare(rate);
     }
     phase64 = 0;
 }
@@ -312,6 +399,7 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
 void KnobAir::set(unsigned n, float v) {
     if (fx == KnobFlanger) flanger.set(n, v);
     else if (fx == KnobPhaser) phaser.set(n, v);
+    else if (fx == KnobTubeDrive) tube.set(n, v);
 }
 
 void KnobAir::process(float* l, float* r, unsigned n) {
@@ -321,7 +409,8 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         const unsigned m = std::min(n - at, block - phase64);
         const bool start = phase64 == 0, end = phase64 + m == block;
         if (fx == KnobFlanger) flanger.process(l + at, r + at, m, start);
-        else phaser.process(l + at, r + at, m, start, end);
+        else if (fx == KnobPhaser) phaser.process(l + at, r + at, m, start, end);
+        else tube.process(l + at, r + at, m, start);
         phase64 = end ? 0 : phase64 + m;
         at += m;
     }

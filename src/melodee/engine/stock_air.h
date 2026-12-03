@@ -52,6 +52,22 @@ struct VintagePhaser {
     void process(float* l, float* r, unsigned n, bool start, bool end);
 };
 
+// AIR Tube Drive (Air::H3M::TubeDrive). Parameters: Drive, Headroom, Saturation, Output. Each side: the input
+// with three times its high part above a one-pole (Saturation's cutoff) added, x the drive gain, less 0.22, held
+// within +-2 and through x + x^3 (-0.1025 + 0.002914 x^2); its DC taken out at 250 / rate; x the output gain, then a
+// quarter of it and three quarters of it through a second one-pole.
+struct TubeDrive {
+    float inv = 0, k = 0, dc_coef = 0;
+    float value[4] {0.0f, 0.5f, 0.5f, 0.5f};
+    float pre = 24, post = 1; // Headroom's drive and output scales
+    float drive_to = 0, out_to = 0, drive = 0, out = 0, c_to = 0, c = 0, c2_to = 0, c2 = 0;
+    float drive_step = 0, out_step = 0, c_step = 0, c2_step = 0;
+    float lp[2] {}, dc[2] {}, lp2[2] {};
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
 // The Knob FX insert's AIR effects as the stock app plays them (the stock app's AirEffect plug-in runs the part on its
 // own): the effect's list index (stock_knob_fx.h) and its state's values. Effects not made here (decoded() false) pass
 // the sound through; their caller plays Melodee's stand-in.
@@ -72,6 +88,7 @@ private:
     float rate = 44100;
     VintageFlanger flanger;
     VintagePhaser phaser;
+    TubeDrive tube;
 };
 
 } // namespace melodee::stock
