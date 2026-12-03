@@ -12541,12 +12541,12 @@ void stock_pad_fx_effects() {
     }
 }
 
-// The Knob FX insert's Akai plug-ins (engine/stock_akai.h): Auto-Pan at DryWet 0.88 and Rate 1 on impulses, the frames
-// as the stock app's Autopan and AkaiInsertEffect give them (their code run on the Mac), one 64-frame block late; in
-// pieces of 100 frames the same.
+// The Knob FX insert's Akai plug-ins (engine/stock_akai.h): Auto-Pan (DryWet 0.88, Rate 1), Auto-Wah and Bus
+// Compressor on impulses, the frames as the stock app's plug-ins and AkaiInsertEffect give them (their code run on the
+// Mac), one 64-frame block late; in pieces of 100 frames the same.
 void stock_knob_akai() {
     using stock::KnobAir;
-    CHECK(KnobAir::decoded(24) && stock::KnobAkai::decoded(24) && !stock::KnobAkai::decoded(22));
+    CHECK(KnobAir::decoded(24) && KnobAir::decoded(23) && KnobAir::decoded(11) && stock::KnobAkai::decoded(24) && !stock::KnobAkai::decoded(22));
     for (unsigned piece : {64u, 100u}) {
         std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
         l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
@@ -12558,6 +12558,25 @@ void stock_knob_akai() {
         for (size_t i = 0; i < l.size(); ++i) nonzero += (l[i] != 0) + (r[i] != 0);
         CHECK(nonzero == 4 && l[64] == 0.1420000046491623f && r[1064] == 0.0966159924864769f &&
               l[3064] == 0.1812373697757721f && r[3064] == -0.0987626388669014f);
+    }    for (unsigned piece : {64u, 100u}) { // Auto-Wah at the stock run's set values
+        std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+        l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+        KnobAir a; a.prepare(44100);
+        const float v[6] {0.63f, 0.13f, 0.76f, 0.88f, 0.5f, 0.25f};
+        a.start(23, v, 6);
+        for (size_t i = 0; i < l.size(); i += piece) a.process(&l[i], &r[i], unsigned(std::min<size_t>(piece, l.size() - i)));
+        CHECK(l[63] == 0 && l[64] == 0.24108241498470306f && l[65] == 0.003784828120842576f && l[100] == 0.004003013484179974f &&
+              r[1064] == 0.12054120749235153f && r[1070] == 0.002136797644197941f && l[3064] == 0.06018897891044617f &&
+              r[3100] == -0.0007551566231995821f);
+    }
+    { // Bus Compressor at the stock run's set values
+        std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+        l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+        KnobAir a; a.prepare(44100);
+        const float v[7] {0.25f, 0.88f, 0.0f, 0.6333333f, 0.1052632f, 0.5f, 0.76f};
+        a.start(11, v, 7);
+        for (size_t i = 0; i < l.size(); i += 100) a.process(&l[i], &r[i], unsigned(std::min<size_t>(100, l.size() - i)));
+        CHECK(l[64] == 4.050815105438232f && r[1064] == 2.025407552719116f && l[3064] == 1.012703776359558f && r[3064] == -1.012703776359558f);
     }
 }
 

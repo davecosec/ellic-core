@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +25,13 @@ struct AkaiRate {
     void prepare(float r);
     // The LFO rate table (1025 entries at 0x7a855e0): 64 / rate x 0.02 x 10000^(k / 1024), per 64-frame block.
     float lfo_table(int k) const;
+    // The filters' frequency table (1025 entries at 0x7a865f0): 2 tan(w / 2) of w = pi f / rate (the filters run at
+    // twice the rate), f = 0.02 x (top / 0.02)^(k / 1024) Hz, top the lower of 22050 and half the rate.
+    float svf_table(int k) const;
+    // The envelope follower's coefficients (0xe2b5b0, in double precision): attack at 0.099 and 4 Hz, release 0.01 Hz.
+    float env_attack_slow = 0, env_attack_fast = 0, env_release_slow = 0;
+    // The bus compressor's: attack at 5.617 and 1001.764 Hz, release at 0.35 and 3.51 Hz (the same way).
+    float comp_attack_slow = 0, comp_attack_fast = 0, comp_release_slow = 0, comp_release_fast = 0;
 };
 
 // The library's sine (1024 entries at 0x4c908a0, sin(2 pi k / 1024), 0 at the half), read without interpolation
@@ -44,6 +52,43 @@ struct AkaiAutoPan {
     void process(float* lr, const AkaiRate& lib); // 64 interleaved frames, in place
 };
 
+// The library's two-pole state-variable filter at twice the rate (filter type 5; coefficients 0xe1a9b0, a stereo
+// frame 0xe0e310), its band-pass output: frequency 0..1 (svf_table), resonance r (k = 1 / (0.5 + 7.5 r)).
+struct AkaiSvf {
+    float freq = 0, res = 0, g = 0, k = 0, h = 0;
+    float band[2] {}, low[2] {}, half[2] {};
+    bool dirty = true;
+    void clear() { band[0] = band[1] = low[0] = low[1] = half[0] = half[1] = 0; dirty = true; }
+    void coefficients(const AkaiRate& lib);
+    void frame(float& l, float& r);
+};
+
+// Auto Wah ('Auto Wah', descriptor 0x75dff88; init 0xe24680, set 0xe24320, reset 0xe24610, process 0xe24480).
+// Values in the state's order: Attack, Center, DryWet, Rels, Res, Sens (0..100 each).
+struct AkaiAutoWah {
+    int value[6] {30, 50, 100, 30, 75, 50};
+    float wet_to = 1, wet = 1, attack = 0, release = 0, center = 0, sens = 8.25f, env = 0.01f;
+    AkaiSvf svf;
+    void set(unsigned n, int v, const AkaiRate& lib);
+    void reset(const AkaiRate& lib);
+    void begin() { wet = wet_to; }
+    void process(float* lr, const AkaiRate& lib);
+};
+
+// Bus Compressor ('Bus Compressor', descriptor 0x75e0910; init 0xe2b290, set 0xe2a410, reset 0xe2a590, process
+// 0xe2a690). Values in the state's order: Attack (0..100), DryWet (0..100), Oldskool (0..1), Output (-6..24 dB),
+// Ratio (1..20), Rels (0..100), Thresh (-50..0).
+struct AkaiBusComp {
+    int value[7] {50, 100, 0, 0, 1, 50, 0};
+    // targets and the values gliding to them a block: DryWet, attack, release, threshold, ratio, output
+    float to[6] {1, 0, 0, 0, 0, 1}, cur[6] {1, 0, 0, 0, 0, 1};
+    float env = 0.01f;
+    void set(unsigned n, int v, const AkaiRate& lib);
+    void reset(const AkaiRate& lib);
+    void begin() { std::copy(std::begin(to), std::end(to), std::begin(cur)); }
+    void process(float* lr, const AkaiRate& lib);
+};
+
 // The Knob FX insert's Akai plug-ins as the stock app's AkaiInsertEffect plays them: the effect's list index
 // (stock_knob_fx.h) and its state's values (0..1, the state's order).
 class KnobAkai {
@@ -61,6 +106,8 @@ private:
     AkaiRate lib;
     float in[128] {}, out[128] {};
     AkaiAutoPan pan;
+    AkaiAutoWah wah;
+    AkaiBusComp comp;
     void run();
 };
 
