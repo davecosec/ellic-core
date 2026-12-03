@@ -316,6 +316,9 @@ public:
     // The song's mixdown as the stock app's (sample-purist's Purist): its tail `frames` long at 44.1 kHz, silent or not,
     // in place of on until the mix falls silent. Set once, before playing.
     void use_stock_song_tail(uint32_t frames) { stock_song_tail = frames; }
+    // The master straight to the converter as the stock app's (sample-purist's Purist): no soft knee from -1 dBFS
+    // (dsp::master_clip), only the converter's clamp. Set once, before playing.
+    void use_stock_output() { stock_output = true; }
     // A kit's pads as the stock MPC Sample app plays them (engine/stock_pad.h, SamplerEngine::set_stock()), and the
     // stock app's Knob FX insert (Project::stock_knob) on each kit as it leaves its engine. For sample-purist's Purist;
     // called once, before the first block is rendered.
@@ -1028,6 +1031,7 @@ private:
     bool stock_sync = false;                 // use_stock_sync()
     bool stock_launch = false;               // use_stock_launch()
     uint32_t stock_song_tail = 0;            // use_stock_song_tail()
+    bool stock_output = false;               // use_stock_output()
     float click_accent = 1.0f;               // its pulse's height on this beat
     unsigned click_pulse = 0;                // its frames still to come
     uint8_t repeat_swing = 50;               // its swing, 50..75
