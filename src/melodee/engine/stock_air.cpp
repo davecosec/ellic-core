@@ -525,6 +525,150 @@ void NoiseGate::process(float* l, float* r, unsigned n) {
     }
 }
 
+// Transient (Air::H3M::Transient, ctor 0x4155df0, setParameter 0x4155e84, prepare 0x41565b0, process 0x41554d0 in
+// the stock app). Its high passes are the stock app's 2-pole filter (type 6, the third state its output; as
+// StereoReverb's low cut) at 2000 HPFilterCutoff Hz: g = w - (w^2)(0.0416 w), w = pi f (0.65 in place of the cube from
+// f 0.7958 on), Q 1.5 (above g 0.75: 1.5 - 1.25 min(g - 0.75, 1), g at most 1.95 - 0.8 Q). The sustain detector's
+// filter takes that cutoff too, its Q 1.5 (1 - f2)^3 (3.2 - 2.2 (1 - f2)) of f2 = 2000 SustainHPFilterCutoff Hz.
+// The stock app prepares the part twice, so its filters' coefficients are the type-6 ones (a single prepare computes
+// them as type 1 and plays a different sound). Attack (A): 5 |v - 0.5|, lowering under 0.5; AttackLength: the attack
+// envelopes' one-poles 1 - exp(-exp(12 a) / rate), a = 0.57 - 0.14 v (fast) and 0.46 - 0.16 v (slow); FastEnv,
+// SlowEnv and Smooth the same of 1 - v (under 0.001: 1); Output 100^(v - 0.5); Curve 0.1 + 0.9 v: a ratio above 2
+// rises by that slope (the attack's by 1 when lowering). A frame: the gain at a hit 1 + A (fast / slow - 1), the
+// tail's 1 + |10 (Sustain - 0.5)| (slow / fast - 1), each inverted when lowering, Sustain gliding by 32 / rate of the
+// way a frame (its step set a call, 1e-6 snap) and Output's gain likewise a frame.
+void Transient::prepare(float r) {
+    rate = r;
+    inv = 1.0f / r;
+    k = inv * 32.0f;
+    if (k * 64.0f > 1.0f) k = 1.0f / 64.0f;
+    for (unsigned n = 0; n < 11; ++n) set(n, value[n]);
+    for (auto& st : hp) for (float& v : st.s) v = 0;
+    for (auto& st : sh) for (float& v : st.s) v = 0;
+    sus = sus_to;
+    sus_step = 0;
+    hold[0] = hold[1] = 1.0f;
+    senv[0] = senv[1] = 1e-8f;
+    env[0] = env[1] = 1e-8f;
+    out = out_to;
+}
+
+namespace {
+// The stock app's 2-pole filter's g at f cycles a frame (setParameter's type-6 path)
+float tr_g(float f) {
+    const float w = f * 0x1.921fb6p+1f;
+    return w - (f < 0x1.976fc8p-1f ? (w * w) * (w * 0x1.54c986p-5f) : 0.65f);
+}
+float tr_env(float v, float inv) { // the one-pole of 1 - v (FastEnv, SlowEnv, Smooth), under 0.001: 1
+    if (v < 0.001f) return 1.0f;
+    return 1.0f - expf_(-(inv * expf_((1.0f - v) * 12.0f)));
+}
+// One stage; its output is its third state. The first stage of a side runs ((s0 - s1) - q s2) + x; the second (`half`)
+// fma(x, 1/2, s0 - s1) - q s2.
+float tr_stage(Transient::Stage& st, float x, float g, float q, float k, bool half) {
+    float* s = st.s;
+    float t = s[0] - s[1];
+    if (half) { t = fma(x, 0.5f, t); t = fma(-s[2], q, t); s[0] = fma(x, 0.5f, 1e-8f); }
+    else { t = fma(-q, s[2], t); t = t + x; s[0] = x + 1e-8f; }
+    s[2] = fma(g, t, s[2]);
+    s[3] = fma(t - s[3], k, s[3]);
+    s[1] = fma(g, s[2], s[1]);
+    return s[3];
+}
+} // namespace
+
+void Transient::set(unsigned n, float v) {
+    if (n >= 11) return;
+    value[n] = v;
+    switch (n) {
+    case 0: lower = v < 0.5f; amount = std::fabs((v - 0.5f) * 5.0f); break;
+    case 1:
+        a_fast = 1.0f - expf_(-inv * expf_(fma(-v, 0.14f, 0.57f) * 12.0f));
+        a_slow = 1.0f - expf_(-inv * expf_(fma(-v, 0.16f, 0x1.d70a3cp-2f) * 12.0f));
+        break;
+    case 2: sus_to = v; break;
+    case 3: out_to = expf_((v - 0.5f) * 0x1.26bb1ap+2f); break;
+    case 4: limit = v > 0.5f; break;
+    case 5: s_fast = tr_env(v, inv); break;
+    case 6: s_slow = tr_env(v, inv); break;
+    case 7: smooth = tr_env(v, inv); break;
+    case 8: {
+        cutoff = (v * 2000.0f) / rate;
+        float g = tr_g(cutoff), q = 1.5f;
+        if (g > 0.75f) {
+            q = fma(std::fmin(g - 0.75f, 1.0f), -1.25f, 1.5f);
+            const float most = fma(-q, 0.8f, 1.95f);
+            if (g > most) g = most;
+        }
+        g1 = g; q1 = q; k1 = 1.9f - std::fmin(g, 1.0f);
+        break;
+    }
+    case 9: slope = fma(v, 0.9f, 0.1f); break;
+    default: { // the sustain detector's filter: HPFilterCutoff's cutoff, its Q from this value
+        float g = tr_g(cutoff);
+        const float f = std::fmax(std::fmin((v * 2000.0f) / rate, 1.0f), 0.0f);
+        const float a = 1.0f - f;
+        // (the stock app reads the filter's states when a^3 (3.2 - 2.2 a) is under 0.1333, f above 0.5: not at the
+        // rates it runs, not made)
+        float q = ((a * fma(a, -2.2f, 3.2f)) * (a * a)) * 1.5f;
+        const float q8 = q * 0.8f;
+        if (g > 1.95f - q8) {
+            const float t = std::fmin((g - 1.95f) + q8, 1.0f);
+            q = fma(t, 0.25f - q, q);
+            const float most = fma(-q, 0.8f, 1.95f);
+            if (g > most) g = most;
+        }
+        g2 = g; q2 = q; k2 = 1.9f - std::fmin(g, 1.0f);
+        break;
+    }
+    }
+}
+
+void Transient::process(float* l, float* r, unsigned n, bool start) {
+    if (start) {
+        sus_step = (sus_to - sus) * k;
+        if (std::fabs(sus_step) < 1e-6f) { sus_step = 0; sus = sus_to; }
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        const float xl = l[i], xr = r[i];
+        const float yl = tr_stage(hp[1], tr_stage(hp[0], xl, g1, q1, k1, false), g1, q1, k1, true);
+        const float yr = tr_stage(hp[3], tr_stage(hp[2], xr, g1, q1, k1, false), g1, q1, k1, true);
+        const float zl = tr_stage(sh[0], xl, g2, q2, k2, false);
+        const float zr = tr_stage(sh[1], xr, g2, q2, k2, false);
+        const float a = std::fmax(std::fabs(yl * 0.5f) + 1e-8f, std::fabs(yr * 0.5f));
+        const float b = std::fmax(std::fabs(zr), std::fabs(zl) + 1e-8f);
+        hold[0] = hold[0] < a ? a : fma(a - hold[0], smooth, hold[0]);
+        hold[1] = hold[1] < b ? b : fma(b - hold[1], smooth, hold[1]);
+        env[0] = fma(hold[0] - env[0], a_fast, env[0]);
+        env[1] = fma(hold[0] - env[1], a_slow, env[1]);
+        senv[0] = fma(hold[1] - senv[0], s_fast, senv[0]);
+        senv[1] = fma(hold[1] - senv[1], s_slow, senv[1]);
+        sus = sus + sus_step;
+        float ga = 1.0f, gs = 1.0f;
+        if (env[1] < env[0]) { // a hit
+            float x = env[0] / env[1];
+            if (x > 2.0f) x = fma(x - 2.0f, lower ? 1.0f : slope, 2.0f);
+            ga = fma(x - 1.0f, amount, 1.0f);
+        }
+        if (senv[1] > senv[0]) { // a tail
+            float x = senv[1] / senv[0];
+            if (x > 2.0f) x = fma(x - 2.0f, slope, 2.0f);
+            gs = fma(x - 1.0f, std::fabs((sus - 0.5f) * 10.0f), 1.0f);
+        }
+        if (lower) ga = 1.0f / ga;
+        if (sus < 0.5f) gs = 1.0f / gs;
+        out = fma(out_to - out, k, out);
+        const float g = out * (gs * ga);
+        float ol = g * xl, orr = g * xr;
+        if (limit) {
+            if (std::fabs(ol) > 1.0f) ol = std::copysign(1.0f, ol);
+            if (std::fabs(orr) > 1.0f) orr = std::copysign(1.0f, orr);
+        }
+        l[i] = ol;
+        r[i] = orr;
+    }
+}
+
 // Soft Clipper (Air::H3M::SoftClipper, ctor 0x4126c90, setParameter 0x4127f20, prepare 0x4128150, process 0x41279e0,
 // its curve 0x41274d0 in the stock app). Drive 1 x 10000^v % (x 0.01), Curve tanh(2 |x|) / |x|, sin(pi x / 2) / x or
 // (2 - |x|) |x| / x within +-1 (1 / |x| past it) with the knee 0.5, 2 / pi or 1 (1 / knee at 0), Post Level v^2, Mix
@@ -2038,11 +2182,11 @@ void MultiChorus::process(float* l, float* r, unsigned n, bool start) {
 }
 
 namespace {
-enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
+enum : unsigned { KnobDelay = 0, KnobDiffDelay = 1, KnobReverbSmall = 4, KnobReverbMedium = 5, KnobReverbLarge = 6, KnobSpring = 7, KnobBPFilter = 10, KnobTransient = 14, KnobNoiseGate = 15, KnobTubeDrive = 17, KnobSoftClipper = 18, KnobEnsemble = 19, KnobMultiChorus = 20, KnobPhaser = 21, KnobFlanger = 22 };
 bool is_reverb(unsigned fx) { return fx == KnobReverbSmall || fx == KnobReverbMedium || fx == KnobReverbLarge; }
 } // namespace
 
-bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
+bool KnobAir::decoded(unsigned fx) { return is_reverb(fx) || fx == KnobDelay || fx == KnobDiffDelay || fx == KnobSpring || fx == KnobBPFilter || fx == KnobTransient || fx == KnobNoiseGate || fx == KnobSoftClipper || fx == KnobTubeDrive || fx == KnobEnsemble || fx == KnobMultiChorus || fx == KnobPhaser || fx == KnobFlanger; }
 
 // The lines are made and written once here at 96 kHz, so that picking an effect on the audio thread later only clears
 // memory already in use (a first write of new pages there took longer than a block).
@@ -2060,6 +2204,7 @@ void KnobAir::prepare(float r) {
     ensemble.prepare(r);
     chorus.prepare(r);
     gate.prepare(r);
+    transient.prepare(r);
     clipper.prepare(r);
     bp.prepare(r);
     if (fx == KnobDelay) delay.prepare(r); // their lines only for the effect in use
@@ -2096,6 +2241,9 @@ void KnobAir::start(unsigned f, const float* values, unsigned count) {
     } else if (fx == KnobNoiseGate) {
         for (unsigned n = 0; n < 7 && n < count; ++n) gate.value[n] = values[n];
         gate.prepare(rate);
+    } else if (fx == KnobTransient) {
+        for (unsigned n = 0; n < 5 && n < count; ++n) transient.value[n] = values[n];
+        transient.prepare(rate);
     } else if (fx == KnobSoftClipper) {
         for (unsigned n = 0; n < 10 && n < count; ++n) clipper.value[n] = values[n];
         clipper.prepare(rate);
@@ -2127,6 +2275,7 @@ void KnobAir::set(unsigned n, float v) {
     else if (fx == KnobEnsemble) ensemble.set(n, v);
     else if (fx == KnobMultiChorus) chorus.set(n, v);
     else if (fx == KnobNoiseGate) gate.set(n, v);
+    else if (fx == KnobTransient) { if (n < 5) transient.set(n, v); }
     else if (fx == KnobSoftClipper) clipper.set(n, v);
     else if (fx == KnobBPFilter) bp.set(n, v);
     else if (fx == KnobDelay) delay.set(n, v);
@@ -2147,6 +2296,7 @@ void KnobAir::process(float* l, float* r, unsigned n) {
         else if (fx == KnobTubeDrive) tube.process(l + at, r + at, m, start);
         else if (fx == KnobEnsemble) ensemble.process(l + at, r + at, m, start);
         else if (fx == KnobMultiChorus) chorus.process(l + at, r + at, m, start);
+        else if (fx == KnobTransient) transient.process(l + at, r + at, m, start);
         else if (fx == KnobSoftClipper) clipper.process(l + at, r + at, m, start);
         else if (fx == KnobBPFilter) bp.process(l + at, r + at, m, start);
         else if (fx == KnobDelay) delay.process(l + at, r + at, m, start, end);

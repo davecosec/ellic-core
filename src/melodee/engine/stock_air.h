@@ -123,6 +123,27 @@ struct NoiseGate {
     void process(float* l, float* r, unsigned n);
 };
 
+// AIR Transient (Air::H3M::Transient). Parameters: Attack, AttackLength, Sustain, Output, Limit (the plug-in's five),
+// then the part's own FastEnv, SlowEnv, Smooth, HPFilterCutoff, Curve and SustainHPFilterCutoff (at their defaults in
+// every Knob FX state). Two level detectors: both sides through two 2-pole high passes (HPFilterCutoff), and through
+// one more (SustainHPFilterCutoff's Q), each held at its peak (Smooth) under a fast and a slow envelope. The fast over
+// the slow of the first raises (Attack above 0.5) or lowers the gain at a hit; the slow over the fast of the second
+// does the same to the tail (Sustain). Output's gain, then Limit clips each side at 1.
+struct Transient {
+    struct Stage { float s[4] {}; }; // the last input (+ 1e-8) and three states; the output is the third
+    float rate = 44100, inv = 0, k = 0;
+    float value[11] {0.5f, 0.5f, 0.5f, 0.5f, 1.0f, 0.5f, 0.8f, 0.8f, 0.5f, 0.35f, 0.05f};
+    bool lower = false, limit = true; // Attack under 0.5; Limit on
+    float amount = 0, sus_to = 0.5f, sus = 0.5f, sus_step = 0, out_to = 1, out = 1, slope = 0.415f, cutoff = 0;
+    float a_fast = 0, a_slow = 0, s_fast = 0, s_slow = 0, smooth = 0;
+    float hold[2] {1, 1}, env[2] {}, senv[2] {}; // the peak holds; the attack's and the sustain's fast and slow
+    float g1 = 0, q1 = 1.5f, k1 = 0, g2 = 0, q2 = 1.5f, k2 = 0;
+    Stage hp[4], sh[2]; // HPFilterCutoff's: left, left again, right, right again; SustainHPFilterCutoff's: left, right
+    void prepare(float rate);
+    void set(unsigned n, float v);
+    void process(float* l, float* r, unsigned n, bool start);
+};
+
 // AIR Soft Clipper (Air::H3M::SoftClipper). Parameters: Drive, Curve (Shape), PostGain, Mix, OutLevel, ADAA,
 // StereoLink, ReleaseMode, ReleaseTime, TruePeakLim. Each side x Drive through a tanh, sine or two-segment curve (as a
 // gain f(x) / x), then a peak limiter at 1 (an intersample estimate with True Peak). ADAA (anti-aliasing) is not made:
@@ -361,6 +382,7 @@ private:
     Ensemble ensemble;
     MultiChorus chorus;
     NoiseGate gate;
+    Transient transient;
     SoftClipper clipper;
     SaturationFilter bp;
     FinalDelay delay;

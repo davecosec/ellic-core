@@ -12619,6 +12619,40 @@ void stock_knob_air() {
         CHECK(l[3] == 0.04343758523464203f && r[3] == 0.021718792617321014f && l[40] == 0.1790333390235901f &&
               l[1999] == -0.0001646492164582014f && l[3000] == 0 && r[2500] == 0);
     }
+    { // Transient at Attack 0.13, AttackLength 0.63, Sustain 0.88 and at Attack 0.9, AttackLength 0.3, Sustain 0.2,
+      // Output 0.8 (Limit on), on a sine that stops and comes back louder (Air::H3M::Transient prepared twice, as the
+      // stock app does, run on the Mac); KnobAir in pieces of 100 frames plays the part given its values before prepare
+        auto bursts = [](std::vector<float>& l, std::vector<float>& r) {
+            l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+            for (size_t i = 0; i < 1500; ++i) l[i] = float(0.3 * std::sin(double(i) * 0.05));
+            for (size_t i = 2000; i < 3500; ++i) l[i] = float(0.6 * std::sin(double(i) * 0.05));
+            for (size_t i = 0; i < 4096; ++i) r[i] = l[i] * 0.5f;
+        };
+        stock::Transient t; t.prepare(44100); t.set(0, 0.13f); t.set(1, 0.63f); t.set(2, 0.88f);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) t.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0.010497119277715683f && r[100] == -0.02700124680995941f && l[1499] == -0.12978053092956543f &&
+              l[2000] == -0.3038193881511688f && r[2010] == -0.00928798969835043f && l[2100] == -0.5823211669921875f &&
+              l[3000] == -0.42892587184906006f && l[3600] == 0);
+        stock::Transient u; u.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.9f}, {1, 0.3f}, {2, 0.2f}, {3, 0.8f}}) u.set(n, v);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) u.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0.34469306468963623f && l[100] == -1.0f && r[100] == -0.6141830682754517f && l[2000] == -0.9976050853729248f &&
+              r[2010] == -0.030544402077794075f && r[2100] == -0.9702591896057129f && r[3000] == -0.7814046144485474f);
+        stock::Transient w; // the values before prepare, as the insert sets them
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.9f}, {1, 0.3f}, {2, 0.2f}, {3, 0.8f}}) w.value[n] = v;
+        w.prepare(44100);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) w.process(&l[i], &r[i], 64, true);
+        KnobAir a;
+        const float v[5] {0.9f, 0.3f, 0.2f, 0.8f, 1.0f};
+        a.start(14, v, 5);
+        std::vector<float> l2, r2;
+        bursts(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(KnobAir::decoded(14) && l2 == l && r2 == r);
+    }
     for (unsigned fx : {15u, 17u, 19u, 21u, 22u}) {
         const float phaser[7] {0.25f, 0.5f, 0.63f, 0.5f, 0.0f, 0.13f, 0.76f}, flanger[5] {0.25f, 0.5f, 0.13f, 0.5f, 0.76f};
         const float* values = fx == 22 ? flanger : phaser;
