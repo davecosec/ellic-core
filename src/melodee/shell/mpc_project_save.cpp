@@ -229,7 +229,8 @@ bool same_pad(const PadSound& a, const PadSound& b) {
         && a.filter_attack == b.filter_attack && a.filter_decay == b.filter_decay && a.filter_sustain == b.filter_sustain
         && a.filter_release == b.filter_release && a.filter_amount == b.filter_amount && a.warp == b.warp && a.beats == b.beats
         && a.gain == b.gain && a.low_velocity == b.low_velocity && a.high_velocity == b.high_velocity && a.steps == b.steps && a.step_parts == b.step_parts
-        && a.stock_chop == b.stock_chop && a.stock_threshold == b.stock_threshold && a.stock_regions == b.stock_regions;
+        && a.stock_chop == b.stock_chop && a.stock_threshold == b.stock_threshold && a.stock_regions == b.stock_regions
+        && a.stock_direct == b.stock_direct; // a pad through Knob FX's insert or past it (audioRoute.destination)
 }
 
 // The note events the importer read from a clip (mpc_project.cpp read_notes()): unmuted notes of a mapped pad inside

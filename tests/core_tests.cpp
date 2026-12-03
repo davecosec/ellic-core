@@ -10196,6 +10196,22 @@ void mpc_project_save_changes() {
                                  ->items[0].find("layersv")->items[0].find("sliceInfo");
         CHECK(slice.find("Start")->text == "700" && slice.find("LoopStart")->text == "0");
     }
+    { // a pad taken past Knob FX's insert alone (the stock app's list): its audioRoute's destination 2
+        std::string routed = text;
+        const std::string mix = "\"loopLock\": true, \"mixable\": {\"volume\": 0.7079457640647888, \"pan\": 0.5}";
+        routed.replace(routed.find(mix), mix.size(),
+                       "\"loopLock\": true, \"mixable\": {\"volume\": 0.7079457640647888, \"pan\": 0.5, \"audioRoute\": {\"route\": 0, \"destination\": 1}}");
+        Document route_doc;
+        CHECK(parse(routed, route_doc).empty());
+        auto past = std::make_unique<Project>(*before);
+        past->tracks[0].pads[0].stock_direct = true;
+        MpcProjectMap route_map = map;
+        MpcSave route_save;
+        save_into_mpc_project(route_doc, route_map, *before, *before_patterns, *past, *before_patterns, route_save);
+        const Value& route = *route_doc.root.find("data")->find("tracks")->items[0].find("program")->find("drum")->find("instruments")
+                                 ->items[0].find("mixable")->find("audioRoute");
+        CHECK(route_save.pads == 1 && route.find("destination")->text == "2");
+    }
     { // an end moved to the sample's end (0 in the model): the WAV file's last frame, as the stock app writes it, never 0
         auto cut = std::make_unique<Project>(*before);
         cut->tracks[0].pads[0].end = 30000;
@@ -12328,6 +12344,7 @@ void stock_knob_fx_list() {
     CHECK(stock_knob_text(8, 0, 0.5f) == "448" && stock_knob_text(9, 0, 0.5f) == "664" && stock_knob_text(10, 1, 0.5f) == "3.8");
     CHECK(stock_knob_text(12, 2, 0.76f) == "1.91 s" && stock_knob_text(18, 5, 0.25f) == "-24.1 dB" && stock_knob_text(16, 0, 0.25f) == "1x12\"");
     CHECK(stock_knob_text(14, 0, 0.76f) == "+52 %" && stock_knob_text(1, 1, 0.76f) == "76 %" && stock_knob_text(4, 0, 0.5f) == "62 ms");
+    CHECK(stock_knob_fill(16, 0, 0.25f) == 0.3f && stock_knob_fill(9, 0, 0.13f) == 0.13f && stock_knob_fill(25, 0, 0.5f) == 2 / 3.0f);
     CHECK(stock_knob_label(3, 2) == "-" && stock_knob_param(3, 3) == stock_knob_param(3, 0) && stock_knob_label(11, 3) == "Ratio");
     // AIR Reverb's three entries told apart by the values no knob turns.
     for (unsigned fx : {4u, 5u, 6u}) CHECK(stock_knob_fx_index("AIR Reverb", stock_knob_fx(fx).state) == int(fx));
