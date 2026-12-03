@@ -225,8 +225,9 @@ void EngineHost::stock_knob_setup() {
         if (slot.stock_knob_air && (new_rate || slot.stock_knob_air->effect() != (air ? k.fx : ~0u))) {
             if (new_rate) slot.stock_knob_air->prepare(stock_knob_rate);
             slot.stock_knob_air->start(k.fx, k.values.data(), stock_knob_fx(k.fx).count);
-            // a kit's runs from the start, as the stock app's always runs: its glides and heads settle before a pad plays
-            slot.stock_knob_tail = slot.engine == &slot.sampler ? uint32_t(10.0f * stock_knob_rate) : 0;
+            // it runs from the start, as the stock app's always runs: its glides and heads settle before a pad plays
+            // (set on every slot: load_state() sets the insert before load_track() gives a kit its sampler)
+            slot.stock_knob_tail = uint32_t(10.0f * stock_knob_rate);
         }
     }
     stock_knob_apply();
