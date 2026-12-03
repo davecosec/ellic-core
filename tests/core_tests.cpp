@@ -12180,6 +12180,7 @@ void stock_pad_sound() {
     project->tracks[0].engine = EngineKind::Sampler;
     project->tracks[0].pads[3].sample = 0; project->tracks[0].pads[3].stock_type = 6; project->tracks[0].pads[5].sample = 0; project->tracks[0].pads[5].stock_type = 23;
     project->tracks[0].pads[4].sample = 0; project->tracks[0].pads[4].stock_direct = true;
+    project->tracks[0].pads[40].stock_direct = true; // an empty pad's route too (Knob FX's list sets all 128)
     project->stock_knob.on = true; project->stock_knob.fx = 8; project->stock_knob.bypass = true;
     project->stock_knob.values[0] = 0.5f; project->stock_knob.values[1] = 0.3f;
     project->stock_comp.on = true; project->stock_comp.insert_off = true;
@@ -12194,6 +12195,7 @@ void stock_pad_sound() {
     CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
     CHECK(back->tracks[0].pads[3].stock_type == 6 && !back->tracks[0].pads[3].stock_direct && !back->tracks[0].pads[2].stock_type);
     CHECK(back->tracks[0].pads[4].stock_direct && !back->tracks[0].pads[4].stock_type && back->tracks[0].pads[5].stock_type == 23);
+    CHECK(back->tracks[0].pads[40].stock_direct && !back->tracks[0].pads[41].stock_direct);
     CHECK(back->stock_knob == project->stock_knob && back->stock_knob.freq() == 0.5f && back->stock_knob.res() == 0.3f);
     CHECK(back->stock_comp == project->stock_comp);
     CHECK(back->tracks[0].pads[3].step_parts[size_t(StockValue::VelSense)] == -128 && back->tracks[0].pads[3].steps[size_t(StockValue::VelSense)] == 64);

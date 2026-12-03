@@ -798,11 +798,11 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         const auto& tr = project.tracks[t];
         auto bits = [](const PadSound& p) { return unsigned(p.stock_type == 6) | unsigned(p.stock_direct) << 1 | unsigned(p.stock_type & 31) << 2; };
         unsigned count = 0;
-        for (const auto& pad : tr.pads) count += pad.used() && bits(pad);
+        for (const auto& pad : tr.pads) count += bits(pad) != 0; // empty pads too: Knob FX's list routes all 128
         if (!count) continue;
         at = w.begin("PSTK");
         w.u8(t); w.u8(count);
-        for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && bits(tr.pads[n])) { w.u8(n); w.u8(bits(tr.pads[n])); }
+        for (unsigned n = 0; n < sampler_pads; ++n) if (bits(tr.pads[n])) { w.u8(n); w.u8(bits(tr.pads[n])); }
         w.end(at);
     }
     // The stock app's Knob FX insert (Project::stock_knob, sample-purist's Purist): its effect, whether it is off, then
