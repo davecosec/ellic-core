@@ -12380,7 +12380,7 @@ void stock_knob_fx_list() {
 // Pad FX's effects as the stock app plays them (engine/stock_pad_fx.h): what each was read to do.
 void stock_pad_fx_effects() {
     using stock::PadFxBank;
-    CHECK(PadFxBank::decoded(14) && PadFxBank::decoded(9) && !PadFxBank::decoded(15) && !PadFxBank::decoded(0));
+    CHECK(PadFxBank::decoded(14) && PadFxBank::decoded(9) && PadFxBank::decoded(2) && !PadFxBank::decoded(15) && !PadFxBank::decoded(0));
     auto run = [](PadFxBank& bank, std::vector<float>& l, std::vector<float>& r) {
         for (size_t at = 0; at < l.size(); at += 100) bank.process(&l[at], &r[at], unsigned(std::min<size_t>(100, l.size() - at)));
     };
@@ -12397,6 +12397,15 @@ void stock_pad_fx_effects() {
         for (size_t i = 0; i < l.size(); ++i) l[i] = float(i % 22050);
         run(bank, l, r);
         CHECK(l[100] == 100 && l[22050] == 22049 && l[44099] == 0 && l[44100] == 0 && l[66149] == 22049 && l[66150] == 0);
+    }
+    { // Flanger at its defaults, amount 1: an impulse on the left as the stock app's VintageFlanger gives it (run on
+      // the Mac): its Mix still 0.5, the echo 12 frames on, both sides fed back 25 frames on
+        PadFxBank bank; bank.prepare(44100); bank.set_amount(2, 1);
+        std::vector<float> l(4000), r(4000);
+        l[0] = 1;
+        run(bank, l, r);
+        CHECK(l[0] == 0.5f && r[0] == 0 && l[12] == 0.439943999f && l[13] == 0.0644724444f && l[25] == 0.0771975443f &&
+              r[25] == l[25] && l[3000] == 8.58908322e-08f);
     }
     { // LoFi at full amount: Bitcrush 13 bits, a frame held 16 (Decimator 16.5); off, the sound as it comes
         PadFxBank bank; bank.prepare(44100); bank.set_amount(9, 1);

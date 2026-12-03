@@ -8,7 +8,8 @@
 // Pad FX's effects as the stock MPC Sample 1.4.0.8 app plays them (its "Trigger FX", the first insert on the Outputs
 // 1/2 track), for sample-purist's Purist (its docs/PLAN.md, phase 7c; reference/session-1/FINDINGS.md "Pad FX"). Read
 // from the stock app's machine code (classes PadControlledLoFi, ...LfoFilter, ...RingModulator, ...CombFilter,
-// ...Delay, ...RevStepper, ...BeatRepeat) and null-tested against its takes. Melodee does not use it:
+// ...Delay, ...RevStepper, ...BeatRepeat, and the AIR parts PadControlledH3Wrapper runs: Air::H3M::VintageFlanger)
+// and null-tested against its takes. Melodee does not use it:
 // EngineHost::use_stock_pad_fx() switches it on.
 //
 // The sixteen in the stock app's order (Half Speed, Chorus, Flanger, Phaser, Comb Filter, LP, HP and BP Filter, Ring
@@ -35,12 +36,29 @@ public:
     // The pad's pressure 0..1; 0 lets the effect go.
     void set_amount(unsigned fx, float amount);
     bool active(unsigned fx) const { return fx < count && fxs[fx].on; }
-    // For tests: an LFO's phase (-1..1) or LoFi's hold count (frames, 0 or below) now.
-    void set_phase(unsigned fx, float phase) { if (fx < count) fxs[fx].lfo.phase = fxs[fx].phase = phase; }
+    // For tests: an LFO's phase (-1..1; Flanger's 0..1) or LoFi's hold count (frames, 0 or below) now.
+    void set_phase(unsigned fx, float phase) {
+        if (fx < count) fxs[fx].lfo.phase = fxs[fx].phase = phase;
+        if (fx == 2) flanger.phase = phase;
+    }
     void process(float* left, float* right, unsigned frames);
 
 private:
     struct Ramp { float cur = 0, target = 0, step = 0; };
+    // Flanger: the stock app's Air::H3M::VintageFlanger. Its parameters 0..1: Rate, Depth, Feedback, Headroom, Mix.
+    struct VintageFlanger {
+        float rate = 44100, inv = 0, k = 0, smooth = 0, coef = 0;
+        float value[5] {0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+        float inc = 0, phase = 0, base = 0, width = 0, delay = 0, feedback = 0, floor = 0;
+        float gain = 1, gain_cur = 1, mix = 0.5f, mix_cur = 0.5f, y1 = 0, y2 = 0, dc = 0;
+        int length = 0, at = 1;
+        std::vector<float> line; // both sides, a frame's pair at a time, written downwards
+        void prepare(float rate);
+        void set(unsigned n, float v);
+        // `start`: the first frames of one of the stock app's 64-frame calls (the glides' steps are set there).
+        void process(float* l, float* r, unsigned n, bool start);
+        float mix_step = 0, gain_step = 0;
+    };
     // An LFO as the stock app's (its shape 3, a sine from two parabolas, 0..1): a phase -1..1 moved by `inc` a step.
     struct Lfo {
         float phase = 0, inc = 0;
@@ -54,6 +72,7 @@ private:
     };
     struct Fx {
         bool on = false;
+        bool live = false; // an AIR part: runs in this 64-frame block (set at its start)
         Ramp amount, mix;
         std::array<float, 3> value {};
         Lfo lfo;
@@ -73,6 +92,7 @@ private:
     };
     void run(unsigned fx, float* l, float* r, unsigned n);
     void idle(unsigned fx, float* l, float* r, unsigned n);
+    void run_air(unsigned fx, float* l, float* r, unsigned n, bool start);
     void lfo_filter(Fx& f, unsigned type, float* l, float* r, unsigned n);
     void lofi(Fx& f, float* l, float* r, unsigned n);
     void ring(Fx& f, float* l, float* r, unsigned n);
@@ -82,6 +102,7 @@ private:
     void beat_repeat(Fx& f, float* l, float* r, unsigned n);
     void tempo_lengths();
     std::array<Fx, count> fxs {};
+    VintageFlanger flanger;
     bool buffers = true;
     float rate = 44100, bpm = 120, smooth = 0;
     unsigned frames25 = 1102, frames10 = 441, phase64 = 0;
