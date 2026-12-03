@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 // The stock MPC Sample 1.4.0.8 app's own Knob FX plug-ins (Akai's insert-effect library run by its AkaiInsertEffect
 // host), for sample-purist's Purist (its docs/PLAN.md, phase 7c; reference/session-1/FINDINGS.md "Knob FX: Akai's
@@ -32,6 +33,9 @@ struct AkaiRate {
     float env_attack_slow = 0, env_attack_fast = 0, env_release_slow = 0;
     // The bus compressor's: attack at 5.617 and 1001.764 Hz, release at 0.35 and 3.51 Hz (the same way).
     float comp_attack_slow = 0, comp_attack_fast = 0, comp_release_slow = 0, comp_release_fast = 0;
+    // Two more frequency tables (0xe21280, 1025 entries each over the same f): the ladder low pass's 1 - e^(-pi f /
+    // rate) (0x7a89620, filter type 9) and the one-pole's (1 - sin w) / cos w of w = 2 pi f / rate (0x7a88610, type 3).
+    std::array<float, 1025> ladder_table {}, one_pole_table {};
 };
 
 // The library's sine (1024 entries at 0x4c908a0, sin(2 pi k / 1024), 0 at the half), read without interpolation
@@ -89,6 +93,53 @@ struct AkaiBusComp {
     void process(float* lr, const AkaiRate& lib);
 };
 
+// The library's four-pole low pass (filter type 9; coefficients 0xe1a8a0, 64 frames 0xe17890): four one-pole stages
+// on the input x 2^30 with the last stage's output kept as a whole number, frequency 0..1 (ladder_table), resonance
+// (no Tape Delay value sets it: 0).
+struct AkaiLadder {
+    float freq = 0, res = 0, a = 0, k = 0, z[4] {};
+    bool dirty = true;
+    void make(float f) { freq = f; res = 0; z[0] = z[1] = z[2] = z[3] = 0; dirty = true; }
+    void coefficients(const AkaiRate& lib);
+    void block(float* x, const AkaiRate& lib); // 64 frames in place (coefficients first when dirty)
+};
+
+// The library's one-pole (filter type 3, mode 0; coefficient 0xe1a780, 64 frames 0xe09a60): s' = (1 + a) / 2 x + a s,
+// out s' - s, frequency 0..1 (one_pole_table).
+struct AkaiOnePole {
+    float freq = 0, a = 0, s = 0;
+    bool dirty = true;
+    void make(float f) { freq = f; s = 0; dirty = true; }
+    void coefficients(const AkaiRate& lib);
+    void block(float* x, const AkaiRate& lib);
+};
+
+// Tape Delay ('Delay Tape Sync', descriptor 0x75e4590; init 0xe4fa10, set 0xe4f580, reset 0xe4f7e0, begin 0xe4f6e0,
+// process 0xe4fce0). Values in the descriptor's order: DryWet, Time (6..14, a note value of the tempo clock), Feedbk,
+// Ramp, Head1-4, Tone, Spread, WowFlut (0..100). Four heads read two 2M-frame lines (written backwards) at the time,
+// the time x Spread, x Spread^2 and x Spread^3; the heads' sum through the ladder and the one-pole (Tone) and a
+// soft clip is the wet sound and, x Feedbk, goes back into the lines. The time glides a frame by Ramp to the note's
+// frames x (1 + WowFlut (0.4 wow + 0.1 flutter)), two sine LFOs read once a block.
+struct AkaiTapeDelay {
+    static constexpr int line_size = 1 << 21;
+    int value[11] {50, 9, 50, 50, 100, 0, 0, 0, 50, 50, 50};
+    float v[11] {};   // the values as the library keeps them (+0x528)
+    float dry_wet = 0, time = 0, feedback = 0, head[4] {}, tone = 0, spread = 0, wow_flutter = 0; // gliding (+0x554)
+    float beat = 22050; // the tempo clock's frames a beat: rate x 60 / bpm
+    float lfo_phase[2] {0, 0}, lfo_step[2] {0, 0};
+    int write = line_size - 1, bound = line_size - 1; // both lines' write place and the first place written
+    AkaiLadder ladder[2];
+    AkaiOnePole one_pole[2];
+    float* line[2] {nullptr, nullptr};
+    void set(unsigned n, int v, const AkaiRate& lib);
+    void tempo(double bpm, const AkaiRate& lib);
+    float frames(int note) const;
+    void tone_filters(float t);
+    void reset(const AkaiRate& lib);
+    void begin();
+    void process(float* lr, const AkaiRate& lib);
+};
+
 // Sample Delay (SampleDelayFX, a JUCE processor of its own: prepare 0x299ecb0, process 0x299ef30; not run by
 // AkaiInsertEffect, so not late). Values in the state's order: LeftDelay, RightDelay (0..1 of 250 ms), LinkDelay,
 // UseSampleUnits (no Knob FX knob or state turns them on: played as off). Each side reads its line
@@ -109,8 +160,10 @@ struct AkaiSampleDelay {
 // (stock_knob_fx.h) and its state's values (0..1, the state's order).
 class KnobAkai {
 public:
+    KnobAkai(); // Tape Delay's two lines made here (16 MB), not on the audio thread
     static bool decoded(unsigned fx);
     void prepare(float rate);
+    void tempo(double bpm); // the host's tempo (Tape Delay's clock)
     void start(unsigned fx, const float* values, unsigned count);
     void set(unsigned n, float v);
     unsigned effect() const { return fx; }
@@ -125,6 +178,9 @@ private:
     AkaiAutoWah wah;
     AkaiBusComp comp;
     AkaiSampleDelay sdelay;
+    AkaiTapeDelay tape;
+    std::vector<float> tape_lines;
+    double bpm = 120;
     void run();
 };
 

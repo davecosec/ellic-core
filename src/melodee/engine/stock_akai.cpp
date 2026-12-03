@@ -18,7 +18,7 @@ float one_pole(double w, float rate) {
 // A value as the library reads it (0xe086a0) for its kinds 2 and 3: a hundredth of the whole number.
 float hundredth(int v) { return float(v) * 0.01f; }
 // Knob FX's index of each plug-in
-enum : unsigned { KnobSampleDelay = 3, KnobBusComp = 11, KnobAutoWah = 23, KnobAutoPan = 24 };
+enum : unsigned { KnobTapeDelay = 2, KnobSampleDelay = 3, KnobBusComp = 11, KnobAutoWah = 23, KnobAutoPan = 24 };
 // (2 - c) - sqrt((1 - c)(3 - c)) of c = cos(w / rate), all in double (0xe2b5b0)
 float one_pole_d(double w, float rate) {
     const double c = std::cos(w / double(rate));
@@ -38,6 +38,15 @@ void AkaiRate::prepare(float r) {
     comp_attack_fast = one_pole_d(0x1.89644c9a5443ep+12, r); // 2 pi 1001.764
     comp_release_slow = one_pole_d(0x1.197c982c286e6p+1, r); // 2 pi 0.35
     comp_release_fast = one_pole_d(0x1.60dd1a84c62a3p+4, r); // 2 pi 3.51
+    // 0xe21280: f = 0.02 x (top / 0.02)^(k / 1024), in double
+    const double top = double(std::fmin(r * 0.5f, 22050.0f)) / double(0.02f);
+    for (int k = 0; k <= 1024; ++k) {
+        const double f = std::pow(top, double(k) * 0x1p-10) * double(0.02f);
+        ladder_table[size_t(k)] = float(1.0 - std::exp(f * 0.5 * -6.283185307179586 / double(r)));
+        const double w = f * 6.283185307179586 / double(r);
+        const double sn = std::sin(w), cs = std::cos(w);
+        one_pole_table[size_t(k)] = cs == 0.0 ? 0.0f : float((1.0 - sn) / cs);
+    }
 }
 
 float AkaiRate::svf_table(int k) const {
@@ -278,7 +287,325 @@ void AkaiSampleDelay::process(float* l, float* r, unsigned n) {
     }
 }
 
-bool KnobAkai::decoded(unsigned fx) { return fx == KnobAutoPan || fx == KnobAutoWah || fx == KnobBusComp || fx == KnobSampleDelay; }
+namespace {
+// fcvtzs then scvtf on a float register: towards zero, within the 32-bit whole numbers
+float whole_part(float x) {
+    if (!(x == x)) return 0.0f;
+    if (x >= 0x1p31f) return 0x1p31f;
+    if (x <= -0x1p31f) return -0x1p31f;
+    return float(int32_t(x));
+}
+// A frequency 0..1 read from a 1025-entry table with linear interpolation (0xe1a780, 0xe1a8a0)
+float table_at(const std::array<float, 1025>& t, float freq) {
+    const float x = freq * 1024.0f;
+    const int i = int(x);
+    const float f = x - float(i);
+    const int j = (i + 1) & ~((i >> 10) & 1);
+    return fma(t[size_t(i)], 1.0f - f, f * t[size_t(j)]);
+}
+} // namespace
+
+void AkaiLadder::coefficients(const AkaiRate& lib) {
+    const float t = table_at(lib.ladder_table, freq);
+    a = t * 0x1.f0c8dep-1f; // 0.9702883 (0x3f78646f)
+    k = fma(t, 0.75f, 1.0f) * (res * -4.5f);
+    dirty = false;
+}
+
+// Four one-pole stages of 1 - a on the input x 2^30 worked out at once (0xe17890); the fourth stage's output feeds back
+// x k as a whole number.
+void AkaiLadder::block(float* x, const AkaiRate& lib) {
+    if (dirty) coefficients(lib);
+    const float b = 1.0f - a, a4 = ((a * a) * a) * a, fb = fma(a4, k, b), ab = a4 * b;
+    float z1 = z[0], z2 = z[1], z3 = z[2], z4 = z[3];
+    for (unsigned i = 0; i < 64; ++i) {
+        float in = x[i] * 0x1p30f;
+        float s0 = ab * z1;
+        float s1 = fma(b, z1, in);
+        s0 = fma(a4, in, s0);
+        const float u = fma(k, z4, s1);
+        s1 = fma(b, z2, s1);
+        s0 = fma(ab, z2, s0);
+        s1 = fma(b, z3, s1);
+        float s5 = fma(b, z2, u);
+        s0 = fma(ab, z3, s0);
+        float s2 = ab * u;
+        s1 = fma(k, z4, s1);
+        s2 = fma(a4, in, s2);
+        in = fma(b, u, in);
+        s0 = fma(fb, z4, s0);
+        s2 = fma(ab, s5, s2);
+        float s6 = fma(b, s5, in);
+        s2 = fma(ab, s1, s2);
+        s6 = fma(b, s1, s6);
+        s0 = whole_part(s0);
+        s2 = fma(fb, s0, s2);
+        s1 = fma(k, s0, in);
+        s6 = fma(k, s0, s6);
+        s5 = fma(b, s5, s1);
+        x[i] = s2 * 0x1p-30f;
+        z1 = s1;
+        z2 = s5;
+        z3 = s6;
+        z4 = whole_part(s2);
+    }
+    z[0] = z1;
+    z[1] = z2;
+    z[2] = z3;
+    z[3] = z4;
+}
+
+void AkaiOnePole::coefficients(const AkaiRate& lib) {
+    a = table_at(lib.one_pole_table, freq);
+    dirty = false;
+}
+
+void AkaiOnePole::block(float* x, const AkaiRate& lib) {
+    if (dirty) coefficients(lib);
+    const float h = (a + 1.0f) * 0.5f, m = a - 1.0f;
+    for (unsigned i = 0; i < 64; ++i) {
+        const float in = x[i];
+        x[i] = fma(h, in, m * s);
+        s = fma(h, in, a * s);
+    }
+}
+
+// Set (0xe4f580): the whole number, the value a hundredth of it (Time the number itself); Feedbk then x 1.2, Ramp
+// 0.999995 - 1e-4 v, Spread 0.25 + 0.75 v, WowFlut x 0.05.
+void AkaiTapeDelay::set(unsigned n, int x, const AkaiRate&) {
+    if (n >= 11) return;
+    value[n] = n == 1 ? std::clamp(x, 6, 14) : std::clamp(x, 0, 100);
+    v[n] = n == 1 ? float(value[n]) : hundredth(value[n]);
+    if (n == 2) v[2] = v[2] * 0x1.333334p+0f;                        // 1.2 (0x3f99999a)
+    else if (n == 3) v[3] = fma(-v[3], 0x1.a36e2ep-14f, 0x1.ffff58p-1f); // 0.999995 - 1e-4 v
+    else if (n == 9) v[9] = fma(v[9], 0.75f, 0.25f);
+    else if (n == 10) v[10] = v[10] * 0x1.99999ap-5f;                  // 0.05 (0x3d4ccccd)
+}
+
+// The tempo clock (0xe083f0, given the tempo x 10 as a whole number): frames a beat, and a note's frames (0xe08560)
+// from its table of beats (0x4c36860).
+void AkaiTapeDelay::tempo(double bpm, const AkaiRate& lib) {
+    const float b = float(int(std::lround(bpm * 10.0))) / 10.0f;
+    beat = (lib.rate * 60.0f) / b;
+}
+
+float AkaiTapeDelay::frames(int note) const {
+    static constexpr float beats[16] {1, 32, 24, 16, 12, 8, 4, 2, 1.5f, 1, 0.75f, 0.5f, 0.375f, 0.25f, 0.1875f, 0.125f};
+    return beats[note & 15] * beat;
+}
+
+// Tone's two filters a side: the ladder at 0.8773085 + 0.0996396 Tone, the one-pole at 0.6911337 - 0.1654977 Tone.
+void AkaiTapeDelay::tone_filters(float t) {
+    const float lp = fma(t, 0x1.981fa8p-4f, 0x1.c12e94p-1f), hp = fma(-t, 0x1.52f07ap-3f, 0x1.61dc46p-1f);
+    for (unsigned s = 0; s < 2; ++s) {
+        ladder[s].freq = lp;
+        ladder[s].dirty = true;
+        one_pole[s].freq = hp;
+        one_pole[s].dirty = true;
+    }
+}
+
+// Reset (0xe4f7e0): the lines started again (not cleared: a place not written since is read as 0), the filters made
+// again, the LFOs at their start (1.5e-5 and 1.8e-4 of a turn a frame), the gliding values at the values.
+void AkaiTapeDelay::reset(const AkaiRate&) {
+    write = bound = line_size - 1;
+    const float t = v[8];
+    for (unsigned s = 0; s < 2; ++s) {
+        ladder[s].make(fma(t, 0x1.981fa8p-4f, 0x1.c12e94p-1f));
+        one_pole[s].make(fma(-t, 0x1.52f07ap-3f, 0x1.61dc46p-1f));
+    }
+    lfo_phase[0] = lfo_phase[1] = 0.0f;
+    lfo_step[0] = 0x1.f75104p-17f * 64.0f; // 1.5e-5 (0x377ba882)
+    lfo_step[1] = 0x1.797cc4p-13f * 64.0f; // 1.8e-4 (0x393cbe62)
+    dry_wet = v[0];
+    feedback = v[2];
+    for (unsigned k = 0; k < 4; ++k) head[k] = v[4 + k];
+    tone = v[8];
+    tone_filters(tone);
+    spread = v[9];
+    wow_flutter = v[10];
+}
+
+// Begin (0xe4f6e0, the first block after a reset): as reset's last steps, and the time at the note's frames.
+void AkaiTapeDelay::begin() {
+    dry_wet = v[0];
+    feedback = v[2];
+    for (unsigned k = 0; k < 4; ++k) head[k] = v[4 + k];
+    tone = v[8];
+    tone_filters(tone);
+    spread = v[9];
+    wow_flutter = v[10];
+    time = frames(int(v[1]));
+}
+
+namespace {
+// The heads' soft clip (0xe505b8): as is from -0.65 to 0.75, then a parabola to 0.95 at 1.15 (-1.25 below), then
+// 0.95 + 1e-4 x; the sign kept; within 1e-16 of 0: 0.
+float tape_clip(float x) {
+    if (x > -0x1.cd2b2ap-54f && x < 0x1.cd2b2ap-54f) return 0.0f;
+    const float x2 = x * x;
+    float c[5];
+    c[0] = x;
+    c[1] = fma(x2, -0x1.3ff7cep+0f, x * 0x1.6ff9dap+1f) - 0x1.67f6c8p-1f;
+    c[2] = fma(x, 0x1.a36e2ep-14f, 0x1.e66666p-1f);
+    c[3] = fma(x2, 0x1.aa9fcp-1f, x * 0x1.0aa71ep+1f) + 0x1.687f5p-2f;
+    c[4] = fma(x, 0x1.a36e2ep-14f, -0x1.e66666p-1f);
+    int i = (x > 0.75f ? 1 : 0) + (x > 0x1.266666p+0f ? 1 : 0);
+    if (x < -0x1.4cccccp-1f) i += 3;
+    if (x < -1.25f) i += 1;
+    return c[i];
+}
+} // namespace
+
+// Process (0xe4fce0): 64 interleaved frames in place.
+void AkaiTapeDelay::process(float* lr, const AkaiRate& lib) {
+    constexpr int mask = line_size - 1;
+    const float wow = akai_sine(lfo_phase[0]), flutter = akai_sine(lfo_phase[1]);
+    const float c = lib.smooth100, oc = 1.0f - c;
+    dry_wet = fma(v[0], oc, c * dry_wet);
+    wow_flutter = fma(v[10], oc, c * wow_flutter);
+    feedback = fma(v[2], oc, c * feedback);
+    const float dry = 1.0f - dry_wet;
+    const float to = frames(int(v[1]));
+    const float t = fma(v[8], oc, tone * c);
+    if (t != tone) tone_filters(t);
+    tone = t;
+    const float m = fma(wow, 0x1.99999ap-2f, flutter * 0x1.99999ap-4f); // 0.4, 0.1
+    for (unsigned k = 0; k < 4; ++k) head[k] = fma(v[4 + k], oc, head[k] * c);
+    const float length = fma(m, wow_flutter, 1.0f) * to;
+    const float* l0 = line[0];
+    const float* l1 = line[1];
+    auto at = [&](const float* b, int p) { return p >= bound ? b[p] : 0.0f; };
+    float wet[2][64];
+    const float r = v[3];
+    if (r > 0x1.fff2a2p-1f) { // 0.999959 (0x3f7ff951): Ramp below 0.37, the time glides a frame
+        const float step = (1.0f - r) * length;
+        float times[64];
+        float tt = time;
+        for (unsigned i = 0; i < 64; ++i) times[i] = tt = fma(r, tt, step);
+        time = tt;
+        int w = write;
+        for (unsigned i = 0; i < 64; ++i) {
+            const float d = times[i], n = whole_part(d), f = d - n;
+            const int p = (int(n) + w) & mask, q = (p + 1) & mask;
+            wet[0][i] = fma(1.0f - f, at(l0, p), f * at(l0, q)) * head[0];
+            wet[1][i] = head[0] * fma(at(l1, p), 1.0f - f, f * at(l1, q));
+            w = (w - 1) & mask;
+        }
+        const float spread_to = v[9] * 0x1.ff7ceep-1f; // 0.999 (0x3f7fbe77)
+        float s = spread;
+        for (unsigned k = 1; k < 4; ++k) {
+            const float g = head[k];
+            w = write;
+            for (unsigned i = 0; i < 64; ++i) {
+                s = fma(s, 0x1.0624dep-10f, spread_to); // 0.001 (0x3a83126f)
+                const float d = s * times[i], n = whole_part(d), f = d - n;
+                times[i] = d;
+                const int p = (int(n) + w) & mask, q = (p + 1) & mask;
+                wet[0][i] = fma(g, fma(1.0f - f, at(l0, p), f * at(l0, q)), wet[0][i]);
+                wet[1][i] = fma(g, fma(at(l1, p), 1.0f - f, at(l1, q) * f), wet[1][i]);
+                w = (w - 1) & mask;
+            }
+        }
+        spread = s;
+    } else {
+        // The time steps to its target at once: a head reads its place and the one after it (written later), the
+        // fraction of the way from that one; Spread does not glide. A step of more than a hundredth of a second
+        // crossfades over the block from the old time's reads to the new.
+        auto read = [&](const float* b, float d, float* out) {
+            const float n = whole_part(d), f = d - n, g = 1.0f - f;
+            int p = (int(n) + write) & mask;
+            for (unsigned i = 0; i < 64; ++i) {
+                const float x = at(b, p);
+                p = (p - 1) & mask;
+                out[i] = fma(g, at(b, p), f * x);
+            }
+        };
+        float d = length;
+        if (double(std::fabs(to - time)) > double(lib.rate) * 0.01) {
+            float was = time, now[2][64], old[2][64];
+            for (unsigned k = 0; k < 4; ++k) {
+                if (k > 0) {
+                    was = was * spread;
+                    d = d * spread;
+                }
+                read(l0, was, old[0]);
+                read(l1, was, old[1]);
+                read(l0, d, now[0]);
+                read(l1, d, now[1]);
+                float x = 0.0f;
+                for (unsigned i = 0; i < 64; ++i) {
+                    const float o = 1.0f - x;
+                    const float a = fma(now[0][i], x, o * old[0][i]), b = fma(now[1][i], x, o * old[1][i]);
+                    x = x + 0.015625f;
+                    if (k == 0) {
+                        wet[0][i] = a * head[0];
+                        wet[1][i] = b * head[0];
+                    } else {
+                        // the stock code adds the sum again to the left side's filtered copy here (a bug, not copied)
+                        wet[0][i] = fma(head[k], a, wet[0][i]);
+                        wet[1][i] = fma(head[k], b, wet[1][i]);
+                    }
+                }
+            }
+        } else {
+            float x[64];
+            for (unsigned side = 0; side < 2; ++side) {
+                read(line[side], d, x);
+                for (unsigned i = 0; i < 64; ++i) wet[side][i] = x[i] * head[0];
+            }
+            for (unsigned k = 1; k < 4; ++k) {
+                d = d * spread;
+                for (unsigned side = 0; side < 2; ++side) {
+                    read(line[side], d, x);
+                    for (unsigned i = 0; i < 64; ++i) wet[side][i] = fma(head[k], x[i], wet[side][i]);
+                }
+            }
+        }
+        time = to;
+    }
+    for (unsigned side = 0; side < 2; ++side) {
+        ladder[side].block(wet[side], lib);
+        one_pole[side].block(wet[side], lib);
+        for (float& x : wet[side]) x = tape_clip(x);
+    }
+    float back[2][64];
+    for (unsigned i = 0; i < 64; ++i) {
+        const float x0 = lr[2 * i], x1 = lr[2 * i + 1];
+        back[0][i] = fma(feedback, wet[0][i], x0);
+        back[1][i] = fma(feedback, wet[1][i], x1);
+        lr[2 * i] = fma(dry_wet, wet[0][i], dry * x0);
+        lr[2 * i + 1] = fma(dry_wet, wet[1][i], dry * x1);
+    }
+    for (unsigned side = 0; side < 2; ++side) {
+        int p = write;
+        for (unsigned i = 0; i < 64; ++i) {
+            line[side][p] = back[side][i];
+            p = (p - 1) & mask;
+        }
+    }
+    write = (write - 64) & mask;
+    bound = std::max(bound - 64, 0);
+    for (unsigned k = 0; k < 2; ++k) {
+        float p = lfo_phase[k] + lfo_step[k];
+        if (p >= 1.0f) p -= 1.0f;
+        lfo_phase[k] = p;
+    }
+}
+
+KnobAkai::KnobAkai() : tape_lines(2 * size_t(AkaiTapeDelay::line_size), 0.0f) {
+    tape.line[0] = tape_lines.data();
+    tape.line[1] = tape_lines.data() + AkaiTapeDelay::line_size;
+    lib.prepare(44100.0f);
+    tape.tempo(bpm, lib);
+}
+
+void KnobAkai::tempo(double b) {
+    bpm = b;
+    tape.tempo(bpm, lib);
+}
+
+bool KnobAkai::decoded(unsigned fx) { return fx == KnobAutoPan || fx == KnobAutoWah || fx == KnobBusComp || fx == KnobSampleDelay || fx == KnobTapeDelay; }
 
 void KnobAkai::prepare(float rate) {
     lib.prepare(rate);
@@ -287,11 +614,18 @@ void KnobAkai::prepare(float rate) {
         if (fx == KnobAutoWah) wah.reset(lib);
         if (fx == KnobBusComp) comp.reset(lib);
         if (fx == KnobSampleDelay) sdelay.prepare(rate);
+        if (fx == KnobTapeDelay) {
+            tape.tempo(bpm, lib);
+            tape.reset(lib);
+        }
         first = true;
     }
 }
 
 namespace {
+// Tape Delay's values in the state's order (DryWet, Feedbk, Head1-4, Ramp, Spread, Time, Tone, WowFlut): their
+// places in the descriptor's.
+constexpr unsigned tape_order[11] {0, 2, 4, 5, 6, 7, 3, 9, 1, 8, 10};
 // The host's whole number for a 0..1 value (AkaiInsertEffect 0x2988220): min + floor((max - min + 1) v), at most max.
 int whole(float v, int lo, int hi) {
     const float x = fma(float(hi + 1 - lo), v, float(lo));
@@ -317,6 +651,17 @@ void KnobAkai::start(unsigned f, const float* values, unsigned count) {
         comp = AkaiBusComp {};
         for (unsigned n = 0; n < 7 && n < count; ++n) comp.set(n, whole(values[n], lo[n], hi[n]), lib);
         comp.reset(lib);
+    } else if (fx == KnobTapeDelay) {
+        tape = AkaiTapeDelay {};
+        tape.line[0] = tape_lines.data();
+        tape.line[1] = tape_lines.data() + AkaiTapeDelay::line_size;
+        for (unsigned d = 0; d < 11; ++d) tape.set(d, tape.value[d], lib); // init (0xe4fa10): the defaults
+        for (unsigned n = 0; n < 11 && n < count; ++n) {
+            const unsigned d = tape_order[n];
+            tape.set(d, d == 1 ? whole(values[n], 6, 14) : whole(values[n], 0, 100), lib);
+        }
+        tape.tempo(bpm, lib);
+        tape.reset(lib);
     } else if (fx == KnobSampleDelay) {
         sdelay.value[0] = count > 0 ? values[0] : 0.05f;
         sdelay.value[1] = count > 1 ? values[1] : 0.0f;
@@ -332,6 +677,9 @@ void KnobAkai::set(unsigned n, float v) {
     else if (fx == KnobBusComp && n < 7) {
         static constexpr int lo[7] {0, 0, 0, -6, 1, 0, -50}, hi[7] {100, 100, 1, 24, 20, 100, 0};
         comp.set(n, whole(v, lo[n], hi[n]), lib);
+    } else if (fx == KnobTapeDelay && n < 11) {
+        const unsigned d = tape_order[n];
+        tape.set(d, d == 1 ? whole(v, 6, 14) : whole(v, 0, 100), lib);
     } else if (fx == KnobSampleDelay) sdelay.set(n, v);
 }
 
@@ -345,6 +693,9 @@ void KnobAkai::run() {
     } else if (fx == KnobBusComp) {
         if (first) comp.begin();
         comp.process(in, lib);
+    } else if (fx == KnobTapeDelay) {
+        if (first) tape.begin();
+        tape.process(in, lib);
     }
     first = false;
 }

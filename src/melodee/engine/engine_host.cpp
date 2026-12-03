@@ -1147,8 +1147,7 @@ void EngineHost::apply(const Command& c) {
         if (c.index == Command::SubLevel) { sub.level = int16_t(std::clamp<int>(c.value, 0, 127)); sub.gain = level_gain(sub.level); }
         else if (c.index == Command::SubPan) {
             sub.pan = int16_t(std::clamp<int>(c.value, -50, 50));
-            float angle = (sub.pan + 50) / 100.0f * dsp::pi / 2;
-            sub.pan_left = std::cos(angle); sub.pan_right = std::sin(angle);
+            pan_sides(sub.pan, sub.pan_left, sub.pan_right);
         } else if (c.index == Command::SubMute) sub.mute = c.value != 0;
         else if (c.index == Command::SubSolo) { sub.solo = c.value != 0; midi_silenced(); }
         else if (c.index >= Command::SubSend0 && c.index < Command::SubSend0 + bus_count)
@@ -2244,9 +2243,25 @@ void EngineHost::reseed_ramps(unsigned t, Slot& slot, const Pattern& pattern, ui
 }
 
 void EngineHost::set_level(Slot& slot, int level) { slot.gain = level_gain(level); }
-void EngineHost::set_pan(Slot& slot, int pan) {
+void EngineHost::set_pan(Slot& slot, int pan) { pan_sides(pan, slot.pan_left, slot.pan_right); }
+
+// Melodee's pan: cos and sin of the pan's quarter turn (pan_balance makes the centre about unity). The stock app's
+// (use_stock_output()): a balance, the near side 1 and the far side 2 (0.5 - |p - 0.5|) of p 0..1, the centre 1 exactly.
+void EngineHost::pan_sides(int pan, float& left, float& right) const {
+    if (stock_output) {
+        const float p = float(std::clamp<int>(pan, -50, 50) + 50) / 100.0f;
+        left = p <= 0.5f ? 1.0f : 2.0f * (1.0f - p);
+        right = p >= 0.5f ? 1.0f : 2.0f * p;
+        return;
+    }
     float angle = (std::clamp<int>(pan, -50, 50) + 50) / 100.0f * dsp::pi / 2;
-    slot.pan_left = std::cos(angle); slot.pan_right = std::sin(angle);
+    left = std::cos(angle); right = std::sin(angle);
+}
+
+void EngineHost::use_stock_output() {
+    stock_output = true;
+    for (auto& slot : slots) set_pan(slot, slot.mix_pan);
+    for (auto& sub : submixes) pan_sides(sub.pan, sub.pan_left, sub.pan_right);
 }
 
 // Roadmap P4: Motion on the mix. The track's strip eases there as a turned knob does (Ease); the master's chain and
@@ -3949,8 +3964,8 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     for (unsigned i = 0; i < active; ++i) {
         auto& slot = slots[sounding_tracks[i]];
         // The pan balances the engine's stereo picture, unity at the centre (a mono engine comes in centred).
-        slot.mix_l.aim(slot.gain * slot.pan_left * pan_balance, frames, snap_mix);
-        slot.mix_r.aim(slot.gain * slot.pan_right * pan_balance, frames, snap_mix);
+        slot.mix_l.aim(slot.gain * slot.pan_left * pan_scale(), frames, snap_mix);
+        slot.mix_r.aim(slot.gain * slot.pan_right * pan_scale(), frames, snap_mix);
     }
     // One dispatch a block renders each engine in its track's job, after the stock Knob FX insert has run: the kits
     // whose pads go into it play their block first, so the insert hears this block's pads, not the last block's.
@@ -3989,7 +4004,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         // The mixer (docs/MIXER_PLAN.md): the engine as it plays into the track's chain, then its strip, its punches
         // and Pad FX, and last its level and pan. A stereo engine as it is; a mono one centred, as set_pan() centres it.
         if (!asleep && !slot.engine->stereo())
-            for (unsigned f = 0; f < frames; ++f) slot.left[f] = slot.right[f] = slot.buffer[f] * pan_centre;
+            for (unsigned f = 0; f < frames; ++f) slot.left[f] = slot.right[f] = slot.buffer[f] * (stock_output ? 1.0f : pan_centre);
         float awake_peak = 0; // what the engine (and at Post FX its chain) plays, for when it may sleep
         auto peak_of = [&] { for (unsigned f = 0; f < frames; ++f) awake_peak = std::max({awake_peak, std::fabs(slot.left[f]), std::fabs(slot.right[f])}); };
         if (frozen && !asleep && !post) peak_of();
@@ -4718,8 +4733,8 @@ void EngineHost::run_submix(unsigned s, unsigned frames) {
     if (strip_keyed(strip_sub(s))) key_buffers(sub_chain(s), strips[strip_sub(s)].values().comp_key, kl, kr);
     strips[strip_sub(s)].process(l, r, frames, kl, kr);
     spectrum_put(strip_sub(s), l, r, frames);
-    sub.mix_l.aim(sub.gain * sub.pan_left * pan_balance, frames, snap_mix);
-    sub.mix_r.aim(sub.gain * sub.pan_right * pan_balance, frames, snap_mix);
+    sub.mix_l.aim(sub.gain * sub.pan_left * pan_scale(), frames, snap_mix);
+    sub.mix_r.aim(sub.gain * sub.pan_right * pan_scale(), frames, snap_mix);
     if (sub.mix_l.flat() && sub.mix_r.flat()) {
         const float gl = sub.mix_l.at(0), gr = sub.mix_r.at(0);
         for (unsigned f = 0; f < frames; ++f) { l[f] *= gl; r[f] *= gr; }

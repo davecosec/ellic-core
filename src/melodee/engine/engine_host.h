@@ -318,8 +318,9 @@ public:
     void use_stock_song_tail(uint32_t frames) { stock_song_tail = frames; }
     // The master straight to the converter as the stock app's (sample-purist's Purist): no soft knee from -1 dBFS
     // (dsp::master_clip), only the converter's clamp, at full scale (the stock app's takes reach it). Set once,
-    // before playing.
-    void use_stock_output() { stock_output = true; }
+    // before playing. A track's and a submix's pan is then the stock app's balance (unity at the centre: Melodee's
+    // cos x 1.4142 plays 0.99999034 there).
+    void use_stock_output();
     // A kit's pads as the stock MPC Sample app plays them (engine/stock_pad.h, SamplerEngine::set_stock()), and the
     // stock app's Knob FX insert (Project::stock_knob), one for the project, on the kits' pads routed to it. For
     // sample-purist's Purist; called once, before the first block is rendered.
@@ -694,6 +695,8 @@ private:
     static constexpr float sleep_floor = 3.16e-5f; // -90 dB: a frozen track's engine below it a second sleeps
     float pan_centre = 0.7071f;                    // set_pan()'s sides at the centre, as a print was made at
     static constexpr float pan_balance = 1.4142f;  // a track's pan on the engine's picture: unity at the centre
+    float pan_scale() const { return stock_output ? 1.0f : pan_balance; } // use_stock_output(): the sides as they are
+    void pan_sides(int pan, float& left, float& right) const; // set_pan()'s sides for a pan -50..50
     SpscQueue<64, FreezePack*> done_freezes;
     // Freeze plan F3: audio tracks.
     void set_audio(unsigned t, AudioPack* pack);
