@@ -225,7 +225,8 @@ void EngineHost::stock_knob_setup() {
         if (slot.stock_knob_air && (new_rate || slot.stock_knob_air->effect() != (air ? k.fx : ~0u))) {
             if (new_rate) slot.stock_knob_air->prepare(stock_knob_rate);
             slot.stock_knob_air->start(k.fx, k.values.data(), stock_knob_fx(k.fx).count);
-            slot.stock_knob_tail = 0;
+            // a kit's runs from the start, as the stock app's always runs: its glides and heads settle before a pad plays
+            slot.stock_knob_tail = slot.engine == &slot.sampler ? uint32_t(10.0f * stock_knob_rate) : 0;
         }
     }
     stock_knob_apply();
@@ -3939,7 +3940,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
                 else slot.stock_knob_effect.process_silent(io.l, io.r, frames);
             }
             if (stock_knob.on && !stock_knob.bypass && slot.stock_knob_air && slot.stock_knob_air->effect() == stock_knob.fx) {
-                // the stock app's AIR effect: on while its pads play and for ten seconds after
+                // the stock app's AIR effect: on while its pads play and for ten seconds after (and after it starts)
                 if (slot.stock_knob_fed) slot.stock_knob_tail = uint32_t(10.0f * stock_knob_rate);
                 if (slot.stock_knob_tail) {
                     slot.stock_knob_air->process(io.l, io.r, frames);
