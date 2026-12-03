@@ -10,7 +10,7 @@
 // 1/2 track), for sample-purist's Purist (its docs/PLAN.md, phase 7c; reference/session-1/FINDINGS.md "Pad FX"). Read
 // from the stock app's machine code (classes PadControlledLoFi, ...LfoFilter, ...RingModulator, ...CombFilter,
 // ...Delay, ...RevStepper, ...BeatRepeat, ...Phaser, and the AIR parts PadControlledH3Wrapper runs: Air::H3M::VintageFlanger,
-// ...VintageChorus, ...DattorroReverbSimplified)
+// ...VintageChorus, ...DattorroReverbSimplified, ...HalfSpeed)
 // and null-tested against its takes. Melodee does not use it:
 // EngineHost::use_stock_pad_fx() switches it on.
 //
@@ -141,6 +141,34 @@ private:
         // `out` the part's own output (the wet sound at its Mix 1).
         void process(const float* l, const float* r, float* out_l, float* out_r, unsigned n, bool start);
     };
+    // Half Speed: the stock app's Air::H3M::HalfSpeed as Pad FX sets it (its wrapper's On 1, Loop Length 4 beats, Fade
+    // In and Out 0, Smooth 0.3, HPF 0, LPF 1, Band 0). It records into a 14.9 s line and reads it back at Mode's speed
+    // (0.25, 0.5, 0.75 a frame); when the read reaches the line's end it starts again from the newest frame, the old
+    // read fading out. The reads pass a 20 Hz high pass and a 20 kHz low pass. Parameters: 2 Mode, 9 Mix (0..1).
+    struct HalfSpeedPart {
+        // The part's second-order filter (float coefficients, double states).
+        struct Biquad {
+            float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0; // y = b0 x + s0; s0 = b1 x + a1 y + s1; s1 = b2 x + a2 y
+            double s[2][2] {};
+            void set(bool high, float w);
+            void run(float* x, unsigned n, unsigned c);
+            void flush();
+        };
+        float rate = 44100, inv = 0, glide = 0, spb = 22050, beats = 4, bpf = 0, tempo_scale = 0, speed = 0.5f;
+        float restart_step = 0, smooth_step = 0;
+        float wet_to = 0.5f, dry_to = 0, wet = 0.5f, dry = 0, wet_step = 0, dry_step = 0;
+        float pos_a = 0, pos_b = 0, fade = 1, fade_step = 0;
+        bool loop_late = false, started = false;
+        int length = 0, at = 0, count = 0;
+        unsigned frame = 0; // the frame in the stock app's 64-frame call
+        std::vector<float> line[2]; // length + 3 a side, written downwards; its first two frames copied past its end
+        Biquad high, low;
+        void prepare(float rate, float bpm, bool buffers);
+        void set_tempo(float bpm);
+        void set(unsigned n, float v);
+        // `start`, `end`: the first and the last frames of one of the stock app's 64-frame calls.
+        void process(const float* l, const float* r, float* out_l, float* out_r, unsigned n, bool start, bool end);
+    };
     // Phaser (PadControlledPhaser): six first-order all-passes a side whose coefficient an LFO moves once a call.
     struct PhaserState {
         float feedback = 0.49f, range = 0.25f, speed = 1, g = 0, dc = 1e-24f;
@@ -155,7 +183,8 @@ private:
     VintageFlanger flanger;
     VintageChorus chorus;
     DattorroReverb reverb;
-    std::vector<float> wet[2]; // the reverb's output, a 64-frame call at most
+    HalfSpeedPart half;
+    std::vector<float> wet[2]; // the reverb's or Half Speed's output, a 64-frame call at most
     bool buffers = true;
     float rate = 44100, bpm = 120, smooth = 0;
     unsigned frames25 = 1102, frames10 = 441, phase64 = 0;

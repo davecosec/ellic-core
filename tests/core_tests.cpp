@@ -12436,7 +12436,7 @@ void stock_knob_fx_list() {
 void stock_pad_fx_effects() {
     using stock::PadFxBank;
     CHECK(PadFxBank::decoded(14) && PadFxBank::decoded(9) && PadFxBank::decoded(2) && PadFxBank::decoded(1) && PadFxBank::decoded(15) &&
-          PadFxBank::decoded(3) && !PadFxBank::decoded(0));
+          PadFxBank::decoded(3) && PadFxBank::decoded(0) && !PadFxBank::decoded(10));
     auto run = [](PadFxBank& bank, std::vector<float>& l, std::vector<float>& r) {
         for (size_t at = 0; at < l.size(); at += 100) bank.process(&l[at], &r[at], unsigned(std::min<size_t>(100, l.size() - at)));
     };
@@ -12489,6 +12489,16 @@ void stock_pad_fx_effects() {
         run(bank, l, r);
         CHECK(l[0] == 0.0898620114f && r[0] == -2.22637995e-25f && l[1] == 0.185129017f && l[5] == 0.0441412441f &&
               l[100] == 0.00416152086f && r[3000] == 2.09731713e-25f);
+    }
+    { // Half Speed at its defaults (x2, Mix 100 %): an impulse on the left at frame 1000 comes back at half speed from
+      // frame 1999, through the part's 20 Hz high pass and 20 kHz low pass, as the stock app's Air::H3M::HalfSpeed
+      // gives it (run on the Mac); none of the sound itself is left
+        PadFxBank bank; bank.prepare(44100); bank.set_tempo(120); bank.set_amount(0, 1);
+        std::vector<float> l(4000), r(4000);
+        l[1000] = 1;
+        run(bank, l, r);
+        CHECK(l[1000] == 0 && l[1998] == 0 && l[1999] == 0.202907056f && l[2000] == 0.690823257f && l[2001] == 0.790563822f &&
+              l[2010] == -0.0082446821f && l[3999] == 9.33868505e-05f && r[2000] == 0);
     }
     { // LoFi at full amount: Bitcrush 13 bits, a frame held 16 (Decimator 16.5); off, the sound as it comes
         PadFxBank bank; bank.prepare(44100); bank.set_amount(9, 1);
