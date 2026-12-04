@@ -57,6 +57,17 @@ RemoteJob remote_cc(const MidiConfig& config, unsigned channel, unsigned cc, uns
     // The transport's (issue 7): a press, 64 or more; its let go (below 64) taken and nothing done.
     if (cc == config.play_cc) return value >= 64 ? RemoteJob {K::Play, 0} : RemoteJob {K::Ignored, 0};
     if (cc == config.record_cc) return value >= 64 ? RemoteJob {K::Record, 0} : RemoteJob {K::Ignored, 0};
+    // The Looper's pedals (docs/LOOPER.md): loop_cc picks a loop by value 1-4, or a press moves to the next;
+    // the rest are presses.
+    if (cc == config.loop_cc) {
+        if (value >= 64) return RemoteJob {K::LoopNext, 0};
+        if (value >= 1 && value <= loop_tracks) return RemoteJob {K::Loop, unsigned(value - 1)};
+        return RemoteJob {K::Ignored, 0};
+    }
+    if (cc == config.punch_cc) return value >= 64 ? RemoteJob {K::Punch, 0} : RemoteJob {K::Ignored, 0};
+    if (cc == config.overdub_cc) return value >= 64 ? RemoteJob {K::Overdub, 0} : RemoteJob {K::Ignored, 0};
+    if (cc == config.undo_cc) return value >= 64 ? RemoteJob {K::Undo, 0} : RemoteJob {K::Ignored, 0};
+    if (cc == config.save_cc) return value >= 64 ? RemoteJob {K::Save, 0} : RemoteJob {K::Ignored, 0};
     return {};
 }
 
