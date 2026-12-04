@@ -15,7 +15,8 @@
 // input (Track::midi_in: any port, the jacks or USB), so each track can have a
 // controller of its own. Remote: CCs on one channel select a track, launch a
 // pattern on the selected track or launch a scene, the CC's value saying which,
-// and one knob steps the selected track's presets.
+// and one knob steps the selected track's presets. The Looper's pedal CCs
+// (loop select, punch, overdub, undo, save) work there too.
 namespace melodee {
 
 enum class MidiPort : uint8_t { External, Usb, Count };     // External: the 1/8" jacks (UART5); USB: USB-C (the gadget) and USB host
@@ -68,13 +69,21 @@ struct MidiConfig {
     uint8_t remote_channel = 0;
     uint8_t track_cc = 102, pattern_cc = 103, scene_cc = 104, preset_cc = 0, preset_knob = knob_binary_offset;
     uint8_t play_cc = 0, record_cc = 0;
+    // Looper pedals (docs/LOOPER.md, docs/guide/midi-and-sync.md): a foot pedal's CCs on the Remote channel.
+    // loop_cc selects a loop (1..4) or, pressed (64 up), moves to the next one; punch_cc is the Push cycle;
+    // overdub_cc punches in or out only while a loop plays; undo_cc undoes/redoes the last overdub; save_cc saves
+    // the project (its loop files beside it). loop_target: 0 the selected loop, 1 every loop. Off until learned.
+    uint8_t loop_cc = 0, punch_cc = 0, overdub_cc = 0, undo_cc = 0, save_cc = 0;
+    uint8_t loop_target = 0;
     unsigned cv_ppqn() const { return unsigned(cv_base) * cv_division; }
     bool operator==(const MidiConfig& o) const {
         return port == o.port && in_channel == o.in_channel && out_channel == o.out_channel && pad_in == o.pad_in &&
                pad_out == o.pad_out && sync_in == o.sync_in && sync_out == o.sync_out && thru == o.thru &&
                program_change == o.program_change && send_program == o.send_program && cv_out == o.cv_out && cv_base == o.cv_base && cv_division == o.cv_division &&
                remote_channel == o.remote_channel && track_cc == o.track_cc && pattern_cc == o.pattern_cc && scene_cc == o.scene_cc &&
-               preset_cc == o.preset_cc && preset_knob == o.preset_knob && play_cc == o.play_cc && record_cc == o.record_cc;
+               preset_cc == o.preset_cc && preset_knob == o.preset_knob && play_cc == o.play_cc && record_cc == o.record_cc &&
+               loop_cc == o.loop_cc && punch_cc == o.punch_cc && overdub_cc == o.overdub_cc && undo_cc == o.undo_cc &&
+               save_cc == o.save_cc && loop_target == o.loop_target;
     }
     bool operator!=(const MidiConfig& o) const { return !(*this == o); }
 };
@@ -89,6 +98,7 @@ inline const char* midi_sync_name(MidiSync s) {
     return names[unsigned(s) % unsigned(MidiSync::Count)];
 }
 inline std::string midi_channel_text(unsigned channel, const char* zero) { return channel ? std::to_string(channel) : std::string(zero); }
+inline const char* loop_target_name(unsigned target) { return target ? "All loops" : "One loop"; }
 
 // The settings file's keys (new keys only: older files load the defaults).
 template <class Out> void write_midi_config(Out& out, const MidiConfig& m) {
@@ -100,7 +110,10 @@ template <class Out> void write_midi_config(Out& out, const MidiConfig& m) {
         << "\nremote_channel=" << int(m.remote_channel) << "\nremote_track_cc=" << int(m.track_cc)
         << "\nremote_pattern_cc=" << int(m.pattern_cc) << "\nremote_scene_cc=" << int(m.scene_cc)
         << "\nremote_preset_cc=" << int(m.preset_cc) << "\nremote_preset_knob=" << int(m.preset_knob)
-        << "\nremote_play_cc=" << int(m.play_cc) << "\nremote_record_cc=" << int(m.record_cc) << '\n';
+        << "\nremote_play_cc=" << int(m.play_cc) << "\nremote_record_cc=" << int(m.record_cc)
+        << "\nremote_loop_cc=" << int(m.loop_cc) << "\nremote_punch_cc=" << int(m.punch_cc)
+        << "\nremote_overdub_cc=" << int(m.overdub_cc) << "\nremote_undo_cc=" << int(m.undo_cc)
+        << "\nremote_save_cc=" << int(m.save_cc) << "\nremote_loop_target=" << int(m.loop_target) << '\n';
 }
 // One key=value; false when the key is not MIDI Config's.
 inline bool read_midi_config(MidiConfig& m, const std::string& key, int value) {
@@ -126,6 +139,12 @@ inline bool read_midi_config(MidiConfig& m, const std::string& key, int value) {
     else if (key == "remote_preset_knob") m.preset_knob = uint8_t(clamp(value, 0, knob_modes - 1));
     else if (key == "remote_play_cc") m.play_cc = uint8_t(clamp(value, 0, 127));
     else if (key == "remote_record_cc") m.record_cc = uint8_t(clamp(value, 0, 127));
+    else if (key == "remote_loop_cc") m.loop_cc = uint8_t(clamp(value, 0, 127));
+    else if (key == "remote_punch_cc") m.punch_cc = uint8_t(clamp(value, 0, 127));
+    else if (key == "remote_overdub_cc") m.overdub_cc = uint8_t(clamp(value, 0, 127));
+    else if (key == "remote_undo_cc") m.undo_cc = uint8_t(clamp(value, 0, 127));
+    else if (key == "remote_save_cc") m.save_cc = uint8_t(clamp(value, 0, 127));
+    else if (key == "remote_loop_target") m.loop_target = uint8_t(clamp(value, 0, 1));
     else return false;
     return true;
 }
