@@ -50,24 +50,31 @@ bool track_hears(TrackMidiIn in, const std::string& driver, bool surface) {
 
 RemoteJob remote_cc(const MidiConfig& config, unsigned channel, unsigned cc, unsigned value) {
     using K = RemoteJob::Kind;
-    if (!config.remote_channel || channel != config.remote_channel || !cc) return {};
+    if (!cc) return {};
+    auto press = [value](K kind) { return value >= 64 ? RemoteJob {kind, 0} : RemoteJob {K::Ignored, 0}; };
+    // The Looper's pedals first (docs/LOOPER.md): each row has its own channel (0: the Remote channel), so one
+    // pedal can sit on another channel than the rest. loop_cc picks a loop by value 1-4, or a press moves on.
+    if (config.looper_midi) {
+        auto on = [&](uint8_t own) { return channel == unsigned(looper_pedal_channel(config, own)); };
+        if (cc == config.loop_cc && on(config.loop_channel)) {
+            if (value >= 64) return RemoteJob {K::LoopNext, 0};
+            if (value >= 1 && value <= loop_tracks) return RemoteJob {K::Loop, unsigned(value - 1)};
+            return RemoteJob {K::Ignored, 0};
+        }
+        if (cc == config.punch_cc && on(config.punch_channel)) return press(K::Punch);
+        if (cc == config.loop_play_cc && on(config.play_channel)) return press(K::LoopPlay);
+        if (cc == config.loop_stop_cc && on(config.stop_channel)) return press(K::LoopStop);
+        if (cc == config.overdub_cc && on(config.overdub_channel)) return press(K::Overdub);
+        if (cc == config.undo_cc && on(config.undo_channel)) return press(K::Undo);
+        if (cc == config.save_cc && on(config.save_channel)) return press(K::Save);
+    }
+    if (!config.remote_channel || channel != config.remote_channel) return {};
     if (cc == config.track_cc) return value < track_count ? RemoteJob {K::Track, value} : RemoteJob {K::Ignored, 0};
     if (cc == config.pattern_cc) return value < pattern_count ? RemoteJob {K::Pattern, value} : RemoteJob {K::Ignored, 0};
     if (cc == config.scene_cc) return value < pattern_count ? RemoteJob {K::Scene, value} : RemoteJob {K::Ignored, 0};
     // The transport's (issue 7): a press, 64 or more; its let go (below 64) taken and nothing done.
-    if (cc == config.play_cc) return value >= 64 ? RemoteJob {K::Play, 0} : RemoteJob {K::Ignored, 0};
-    if (cc == config.record_cc) return value >= 64 ? RemoteJob {K::Record, 0} : RemoteJob {K::Ignored, 0};
-    // The Looper's pedals (docs/LOOPER.md): loop_cc picks a loop by value 1-4, or a press moves to the next;
-    // the rest are presses.
-    if (cc == config.loop_cc) {
-        if (value >= 64) return RemoteJob {K::LoopNext, 0};
-        if (value >= 1 && value <= loop_tracks) return RemoteJob {K::Loop, unsigned(value - 1)};
-        return RemoteJob {K::Ignored, 0};
-    }
-    if (cc == config.punch_cc) return value >= 64 ? RemoteJob {K::Punch, 0} : RemoteJob {K::Ignored, 0};
-    if (cc == config.overdub_cc) return value >= 64 ? RemoteJob {K::Overdub, 0} : RemoteJob {K::Ignored, 0};
-    if (cc == config.undo_cc) return value >= 64 ? RemoteJob {K::Undo, 0} : RemoteJob {K::Ignored, 0};
-    if (cc == config.save_cc) return value >= 64 ? RemoteJob {K::Save, 0} : RemoteJob {K::Ignored, 0};
+    if (cc == config.play_cc) return press(K::Play);
+    if (cc == config.record_cc) return press(K::Record);
     return {};
 }
 

@@ -34,11 +34,12 @@ bool track_hears(TrackMidiIn in, const std::string& driver, bool surface);
 
 // Remote (MIDI Config's Remote rows): what a CC does. Track: select `index`; Pattern: launch `index` on the selected
 // track; Scene: launch scene `index`; Play: play, or stop while playing; Record: as Seq Record; Loop: select loop
-// `index`; LoopNext: the next loop; Punch, Overdub, Undo, Save: the Looper's pedals (shell/looper_jobs.cpp). None: not
-// a remote CC (it goes on to the tracks), or a value past the end or a press let go (Ignored: taken, nothing done).
+// `index`; LoopNext: the next loop; Punch, LoopPlay, LoopStop, Overdub, Undo, Save: the Looper's pedals
+// (shell/looper_jobs.cpp), each on the Remote channel or a channel of its own. None: not a remote CC (it goes on to
+// the tracks), or a value past the end or a press let go (Ignored: taken, nothing done).
 struct RemoteJob {
     enum class Kind : uint8_t { None, Ignored, Track, Pattern, Scene, Play, Record,
-                                Loop, LoopNext, Punch, Overdub, Undo, Save } kind = Kind::None;
+                                Loop, LoopNext, Punch, LoopPlay, LoopStop, Overdub, Undo, Save } kind = Kind::None;
     unsigned index = 0;
 };
 RemoteJob remote_cc(const MidiConfig& config, unsigned channel, unsigned cc, unsigned value);

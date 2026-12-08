@@ -16,7 +16,8 @@
 // controller of its own. Remote: CCs on one channel select a track, launch a
 // pattern on the selected track or launch a scene, the CC's value saying which,
 // and one knob steps the selected track's presets. The Looper's pedal CCs
-// (loop select, punch, overdub, undo, save) work there too.
+// (loop select, punch, play, stop, overdub, undo, save) work there too, each on
+// the Remote channel or a channel of its own.
 namespace melodee {
 
 enum class MidiPort : uint8_t { External, Usb, Count };     // External: the 1/8" jacks (UART5); USB: USB-C (the gadget) and USB host
@@ -69,11 +70,17 @@ struct MidiConfig {
     uint8_t remote_channel = 0;
     uint8_t track_cc = 102, pattern_cc = 103, scene_cc = 104, preset_cc = 0, preset_knob = knob_binary_offset;
     uint8_t play_cc = 0, record_cc = 0;
-    // Looper pedals (docs/LOOPER.md, docs/guide/midi-and-sync.md): a foot pedal's CCs on the Remote channel.
-    // loop_cc selects a loop (1..4) or, pressed (64 up), moves to the next one; punch_cc is the Push cycle;
-    // overdub_cc punches in or out only while a loop plays; undo_cc undoes/redoes the last overdub; save_cc saves
-    // the project (its loop files beside it). loop_target: 0 the selected loop, 1 every loop. Off until learned.
-    uint8_t loop_cc = 0, punch_cc = 0, overdub_cc = 0, undo_cc = 0, save_cc = 0;
+    // Looper pedals (docs/LOOPER.md, docs/guide/midi-and-sync.md): a foot pedal's CCs on the Remote channel or on a
+    // channel of their own (a channel 0 uses remote_channel). loop_cc selects a loop (1..4) or, pressed (64 up), moves
+    // to the next one; punch_cc is the Push cycle; loop_play_cc plays a stopped loop at the next boundary (and cancels a
+    // queued stop); loop_stop_cc stops a playing loop at the next boundary (a recording take closes on its whole bars);
+    // overdub_cc punches in or out only while a loop plays; undo_cc undoes/redoes the last overdub; save_cc saves the
+    // project (its loop files beside it). loop_target: 0 the selected loop, 1 every loop. looper_midi: Off, none of them
+    // is heard. Off until learned.
+    bool looper_midi = true;
+    uint8_t loop_cc = 0, punch_cc = 0, loop_play_cc = 0, loop_stop_cc = 0, overdub_cc = 0, undo_cc = 0, save_cc = 0;
+    uint8_t loop_channel = 0, punch_channel = 0, play_channel = 0, stop_channel = 0, overdub_channel = 0,
+            undo_channel = 0, save_channel = 0;
     uint8_t loop_target = 0;
     unsigned cv_ppqn() const { return unsigned(cv_base) * cv_division; }
     bool operator==(const MidiConfig& o) const {
@@ -82,11 +89,18 @@ struct MidiConfig {
                program_change == o.program_change && send_program == o.send_program && cv_out == o.cv_out && cv_base == o.cv_base && cv_division == o.cv_division &&
                remote_channel == o.remote_channel && track_cc == o.track_cc && pattern_cc == o.pattern_cc && scene_cc == o.scene_cc &&
                preset_cc == o.preset_cc && preset_knob == o.preset_knob && play_cc == o.play_cc && record_cc == o.record_cc &&
-               loop_cc == o.loop_cc && punch_cc == o.punch_cc && overdub_cc == o.overdub_cc && undo_cc == o.undo_cc &&
-               save_cc == o.save_cc && loop_target == o.loop_target;
+               loop_cc == o.loop_cc && punch_cc == o.punch_cc && loop_play_cc == o.loop_play_cc &&
+               loop_stop_cc == o.loop_stop_cc && overdub_cc == o.overdub_cc && undo_cc == o.undo_cc &&
+               save_cc == o.save_cc && loop_channel == o.loop_channel && punch_channel == o.punch_channel &&
+               play_channel == o.play_channel && stop_channel == o.stop_channel && overdub_channel == o.overdub_channel &&
+               undo_channel == o.undo_channel && save_channel == o.save_channel && looper_midi == o.looper_midi &&
+               loop_target == o.loop_target;
     }
     bool operator!=(const MidiConfig& o) const { return !(*this == o); }
 };
+
+// A looper pedal's channel: its own, or the Remote channel when it has none.
+inline uint8_t looper_pedal_channel(const MidiConfig& m, uint8_t channel) { return channel ? channel : m.remote_channel; }
 
 inline const char* midi_port_name(MidiPort p) { return p == MidiPort::Usb ? "USB" : "External"; }
 inline const char* pad_midi_out_name(PadMidiOut p) {
@@ -112,8 +126,13 @@ template <class Out> void write_midi_config(Out& out, const MidiConfig& m) {
         << "\nremote_preset_cc=" << int(m.preset_cc) << "\nremote_preset_knob=" << int(m.preset_knob)
         << "\nremote_play_cc=" << int(m.play_cc) << "\nremote_record_cc=" << int(m.record_cc)
         << "\nremote_loop_cc=" << int(m.loop_cc) << "\nremote_punch_cc=" << int(m.punch_cc)
+        << "\nremote_loop_play_cc=" << int(m.loop_play_cc) << "\nremote_loop_stop_cc=" << int(m.loop_stop_cc)
         << "\nremote_overdub_cc=" << int(m.overdub_cc) << "\nremote_undo_cc=" << int(m.undo_cc)
-        << "\nremote_save_cc=" << int(m.save_cc) << "\nremote_loop_target=" << int(m.loop_target) << '\n';
+        << "\nremote_save_cc=" << int(m.save_cc) << "\nremote_loop_channel=" << int(m.loop_channel)
+        << "\nremote_punch_channel=" << int(m.punch_channel) << "\nremote_loop_play_channel=" << int(m.play_channel)
+        << "\nremote_loop_stop_channel=" << int(m.stop_channel) << "\nremote_overdub_channel=" << int(m.overdub_channel)
+        << "\nremote_undo_channel=" << int(m.undo_channel) << "\nremote_save_channel=" << int(m.save_channel)
+        << "\nremote_looper_midi=" << int(m.looper_midi) << "\nremote_loop_target=" << int(m.loop_target) << '\n';
 }
 // One key=value; false when the key is not MIDI Config's.
 inline bool read_midi_config(MidiConfig& m, const std::string& key, int value) {
@@ -141,9 +160,19 @@ inline bool read_midi_config(MidiConfig& m, const std::string& key, int value) {
     else if (key == "remote_record_cc") m.record_cc = uint8_t(clamp(value, 0, 127));
     else if (key == "remote_loop_cc") m.loop_cc = uint8_t(clamp(value, 0, 127));
     else if (key == "remote_punch_cc") m.punch_cc = uint8_t(clamp(value, 0, 127));
+    else if (key == "remote_loop_play_cc") m.loop_play_cc = uint8_t(clamp(value, 0, 127));
+    else if (key == "remote_loop_stop_cc") m.loop_stop_cc = uint8_t(clamp(value, 0, 127));
     else if (key == "remote_overdub_cc") m.overdub_cc = uint8_t(clamp(value, 0, 127));
     else if (key == "remote_undo_cc") m.undo_cc = uint8_t(clamp(value, 0, 127));
     else if (key == "remote_save_cc") m.save_cc = uint8_t(clamp(value, 0, 127));
+    else if (key == "remote_loop_channel") m.loop_channel = uint8_t(clamp(value, 0, 16));
+    else if (key == "remote_punch_channel") m.punch_channel = uint8_t(clamp(value, 0, 16));
+    else if (key == "remote_loop_play_channel") m.play_channel = uint8_t(clamp(value, 0, 16));
+    else if (key == "remote_loop_stop_channel") m.stop_channel = uint8_t(clamp(value, 0, 16));
+    else if (key == "remote_overdub_channel") m.overdub_channel = uint8_t(clamp(value, 0, 16));
+    else if (key == "remote_undo_channel") m.undo_channel = uint8_t(clamp(value, 0, 16));
+    else if (key == "remote_save_channel") m.save_channel = uint8_t(clamp(value, 0, 16));
+    else if (key == "remote_looper_midi") m.looper_midi = value != 0;
     else if (key == "remote_loop_target") m.loop_target = uint8_t(clamp(value, 0, 1));
     else return false;
     return true;
