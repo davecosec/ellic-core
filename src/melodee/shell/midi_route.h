@@ -42,12 +42,13 @@ struct RemoteJob {
                                 Loop, LoopNext, Punch, LoopPlay, LoopStop, Overdub, Undo, Save } kind = Kind::None;
     unsigned index = 0;
     PedalAction action = PedalTap; // a Looper pedal row: which gesture it waits for (the rest are one press)
+    int loop = -1;                 // a per-loop pedal: L1-L4; -1 the unit rows (all loops or the selected one)
 };
 RemoteJob remote_cc(const MidiConfig& config, unsigned channel, unsigned cc, unsigned value);
 
 // Every Looper pedal row a CC and channel sit on, whatever the value: what a gesture reader tests, so one pedal can
-// carry rows with different actions. Empty while Looper MIDI is off.
-constexpr unsigned pedal_jobs_max = 8;
+// carry rows with different actions. The unit rows and L1-L4's own pedals both answer. Empty while Looper MIDI is off.
+constexpr unsigned pedal_jobs_max = 32;
 struct PedalJobs {
     std::array<RemoteJob, pedal_jobs_max> jobs {};
     unsigned count = 0;

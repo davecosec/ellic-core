@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/model/limits.h"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <string>
 
@@ -60,6 +62,24 @@ inline const char* pedal_action_name(unsigned action) {
     static const char* const names[] {"One tap", "Double tap", "Hold", "Tap then hold"};
     return names[action % PedalActionCount];
 }
+// What a Looper pedal of one loop does (MidiConfig::loop_pedals): Off, or
+// one of the Looper's foot-pedal jobs. A loop's pedal has its own CC and channel
+// and one job for each gesture, so four pedals can work L1-L4 one each.
+enum LooperPedalJob : uint8_t { LoopPedalNone, LoopPedalPunch, LoopPedalPlay, LoopPedalStop, LoopPedalOverdub,
+                               LoopPedalUndo, LoopPedalSave, LoopPedalNext, LooperPedalJobCount };
+inline const char* looper_pedal_job_name(unsigned job) {
+    static const char* const names[] {"Off", "Punch", "Play", "Stop", "Overdub", "Undo", "Save", "Next loop"};
+    return names[job % LooperPedalJobCount];
+}
+struct LoopPedal {
+    uint8_t cc = 0, channel = 0;
+    uint8_t tap = LoopPedalNone, double_tap = LoopPedalNone, hold = LoopPedalNone, tap_then_hold = LoopPedalNone;
+    bool operator==(const LoopPedal& o) const {
+        return cc == o.cc && channel == o.channel && tap == o.tap && double_tap == o.double_tap && hold == o.hold &&
+               tap_then_hold == o.tap_then_hold;
+    }
+    bool operator!=(const LoopPedal& o) const { return !(*this == o); }
+};
 
 struct MidiConfig {
     MidiPort port = MidiPort::External;
@@ -97,6 +117,8 @@ struct MidiConfig {
     uint8_t loop_action = PedalTap, next_action = PedalTap, punch_action = PedalTap, play_action = PedalTap,
             stop_action = PedalTap, overdub_action = PedalTap, undo_action = PedalTap, save_action = PedalTap;
     uint8_t loop_target = 1;
+    // A pedal of one loop of its own (the unit rows above still work): its CC, channel and the job each gesture does.
+    std::array<LoopPedal, loop_tracks> loop_pedals {};
     unsigned cv_ppqn() const { return unsigned(cv_base) * cv_division; }
     bool operator==(const MidiConfig& o) const {
         return port == o.port && in_channel == o.in_channel && out_channel == o.out_channel && pad_in == o.pad_in &&
@@ -112,7 +134,7 @@ struct MidiConfig {
                loop_action == o.loop_action && next_action == o.next_action && punch_action == o.punch_action &&
                play_action == o.play_action && stop_action == o.stop_action && overdub_action == o.overdub_action &&
                undo_action == o.undo_action && save_action == o.save_action && looper_midi == o.looper_midi &&
-               loop_target == o.loop_target;
+               loop_target == o.loop_target && loop_pedals == o.loop_pedals;
     }
     bool operator!=(const MidiConfig& o) const { return !(*this == o); }
 };
@@ -155,7 +177,14 @@ template <class Out> void write_midi_config(Out& out, const MidiConfig& m) {
         << "\nremote_punch_action=" << int(m.punch_action) << "\nremote_loop_play_action=" << int(m.play_action)
         << "\nremote_loop_stop_action=" << int(m.stop_action) << "\nremote_overdub_action=" << int(m.overdub_action)
         << "\nremote_undo_action=" << int(m.undo_action) << "\nremote_save_action=" << int(m.save_action)
-        << "\nremote_looper_midi=" << int(m.looper_midi) << "\nremote_loop_target=" << int(m.loop_target) << '\n';
+        << "\nremote_looper_midi=" << int(m.looper_midi) << "\nremote_loop_target=" << int(m.loop_target);
+    for (unsigned n = 0; n < loop_tracks; ++n) {
+        const auto& p = m.loop_pedals[n];
+        out << "\nloop" << n + 1 << "_pedal_cc=" << int(p.cc) << "\nloop" << n + 1 << "_pedal_channel=" << int(p.channel)
+            << "\nloop" << n + 1 << "_pedal_tap=" << int(p.tap) << "\nloop" << n + 1 << "_pedal_double=" << int(p.double_tap)
+            << "\nloop" << n + 1 << "_pedal_hold=" << int(p.hold) << "\nloop" << n + 1 << "_pedal_tap_hold=" << int(p.tap_then_hold);
+    }
+    out << '\n';
 }
 // One key=value; false when the key is not MIDI Config's.
 inline bool read_midi_config(MidiConfig& m, const std::string& key, int value) {
@@ -207,7 +236,23 @@ inline bool read_midi_config(MidiConfig& m, const std::string& key, int value) {
     else if (key == "remote_save_action") m.save_action = uint8_t(clamp(value, 0, PedalActionCount - 1));
     else if (key == "remote_looper_midi") m.looper_midi = value != 0;
     else if (key == "remote_loop_target") m.loop_target = uint8_t(clamp(value, 0, 1));
-    else return false;
+    else {
+        for (unsigned n = 0; n < loop_tracks; ++n) {
+            const std::string prefix = "loop" + std::to_string(n + 1) + "_pedal_";
+            if (key.compare(0, prefix.size(), prefix) != 0) continue;
+            const std::string field = key.substr(prefix.size());
+            auto& p = m.loop_pedals[n];
+            if (field == "cc") p.cc = uint8_t(clamp(value, 0, 127));
+            else if (field == "channel") p.channel = uint8_t(clamp(value, 0, 16));
+            else if (field == "tap") p.tap = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
+            else if (field == "double") p.double_tap = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
+            else if (field == "hold") p.hold = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
+            else if (field == "tap_hold") p.tap_then_hold = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
+            else return false;
+            return true;
+        }
+        return false;
+    }
     return true;
 }
 
