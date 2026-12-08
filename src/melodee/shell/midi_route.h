@@ -41,8 +41,18 @@ struct RemoteJob {
     enum class Kind : uint8_t { None, Ignored, Track, Pattern, Scene, Play, Record,
                                 Loop, LoopNext, Punch, LoopPlay, LoopStop, Overdub, Undo, Save } kind = Kind::None;
     unsigned index = 0;
+    PedalAction action = PedalTap; // a Looper pedal row: which gesture it waits for (the rest are one press)
 };
 RemoteJob remote_cc(const MidiConfig& config, unsigned channel, unsigned cc, unsigned value);
+
+// Every Looper pedal row a CC and channel sit on, whatever the value: what a gesture reader tests, so one pedal can
+// carry rows with different actions. Empty while Looper MIDI is off.
+constexpr unsigned pedal_jobs_max = 8;
+struct PedalJobs {
+    std::array<RemoteJob, pedal_jobs_max> jobs {};
+    unsigned count = 0;
+};
+PedalJobs looper_pedal_jobs(const MidiConfig& config, unsigned channel, unsigned cc);
 
 // The key a MIDI note plays on a track: a synth the note itself; a kit the
 // pad it names (36 = A01, as Melodee's own pad keys and its MIDI out), -1

@@ -48,25 +48,48 @@ bool track_hears(TrackMidiIn in, const std::string& driver, bool surface) {
     }
 }
 
+PedalJobs looper_pedal_jobs(const MidiConfig& config, unsigned channel, unsigned cc) {
+    using K = RemoteJob::Kind;
+    PedalJobs out;
+    if (!config.looper_midi || !cc) return out;
+    auto add = [&](uint8_t own_cc, uint8_t own_channel, uint8_t action, K kind) {
+        if (own_cc != cc || channel != unsigned(looper_pedal_channel(config, own_channel))) return;
+        if (out.count < pedal_jobs_max) out.jobs[out.count++] = RemoteJob {kind, 0, PedalAction(action % PedalActionCount)};
+    };
+    add(config.loop_cc, config.loop_channel, config.loop_action, K::LoopNext);
+    add(config.next_cc, config.next_channel, config.next_action, K::LoopNext);
+    add(config.punch_cc, config.punch_channel, config.punch_action, K::Punch);
+    add(config.loop_play_cc, config.play_channel, config.play_action, K::LoopPlay);
+    add(config.loop_stop_cc, config.stop_channel, config.stop_action, K::LoopStop);
+    add(config.overdub_cc, config.overdub_channel, config.overdub_action, K::Overdub);
+    add(config.undo_cc, config.undo_channel, config.undo_action, K::Undo);
+    add(config.save_cc, config.save_channel, config.save_action, K::Save);
+    return out;
+}
+
 RemoteJob remote_cc(const MidiConfig& config, unsigned channel, unsigned cc, unsigned value) {
     using K = RemoteJob::Kind;
     if (!cc) return {};
-    auto press = [value](K kind) { return value >= 64 ? RemoteJob {kind, 0} : RemoteJob {K::Ignored, 0}; };
+    auto press = [value](K kind, PedalAction action = PedalTap) {
+        return value >= 64 ? RemoteJob {kind, 0, action} : RemoteJob {K::Ignored, 0};
+    };
     // The Looper's pedals first (docs/LOOPER.md): each row has its own channel (0: the Remote channel), so one
     // pedal can sit on another channel than the rest. loop_cc picks a loop by value 1-4, or a press moves on.
     if (config.looper_midi) {
         auto on = [&](uint8_t own) { return channel == unsigned(looper_pedal_channel(config, own)); };
         if (cc == config.loop_cc && on(config.loop_channel)) {
-            if (value >= 64) return RemoteJob {K::LoopNext, 0};
+            if (value >= 64) return press(K::LoopNext, PedalAction(config.loop_action % PedalActionCount));
             if (value >= 1 && value <= loop_tracks) return RemoteJob {K::Loop, unsigned(value - 1)};
             return RemoteJob {K::Ignored, 0};
         }
-        if (cc == config.punch_cc && on(config.punch_channel)) return press(K::Punch);
-        if (cc == config.loop_play_cc && on(config.play_channel)) return press(K::LoopPlay);
-        if (cc == config.loop_stop_cc && on(config.stop_channel)) return press(K::LoopStop);
-        if (cc == config.overdub_cc && on(config.overdub_channel)) return press(K::Overdub);
-        if (cc == config.undo_cc && on(config.undo_channel)) return press(K::Undo);
-        if (cc == config.save_cc && on(config.save_channel)) return press(K::Save);
+        if (cc == config.next_cc && on(config.next_channel))
+            return press(K::LoopNext, PedalAction(config.next_action % PedalActionCount));
+        if (cc == config.punch_cc && on(config.punch_channel)) return press(K::Punch, PedalAction(config.punch_action % PedalActionCount));
+        if (cc == config.loop_play_cc && on(config.play_channel)) return press(K::LoopPlay, PedalAction(config.play_action % PedalActionCount));
+        if (cc == config.loop_stop_cc && on(config.stop_channel)) return press(K::LoopStop, PedalAction(config.stop_action % PedalActionCount));
+        if (cc == config.overdub_cc && on(config.overdub_channel)) return press(K::Overdub, PedalAction(config.overdub_action % PedalActionCount));
+        if (cc == config.undo_cc && on(config.undo_channel)) return press(K::Undo, PedalAction(config.undo_action % PedalActionCount));
+        if (cc == config.save_cc && on(config.save_channel)) return press(K::Save, PedalAction(config.save_action % PedalActionCount));
     }
     if (!config.remote_channel || channel != config.remote_channel) return {};
     if (cc == config.track_cc) return value < track_count ? RemoteJob {K::Track, value} : RemoteJob {K::Ignored, 0};
