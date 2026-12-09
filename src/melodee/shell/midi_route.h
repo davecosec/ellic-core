@@ -34,12 +34,14 @@ bool track_hears(TrackMidiIn in, const std::string& driver, bool surface);
 
 // Remote (MIDI Config's Remote rows): what a CC does. Track: select `index`; Pattern: launch `index` on the selected
 // track; Scene: launch scene `index`; Play: play, or stop while playing; Record: as Seq Record; Loop: select loop
-// `index`; LoopNext: the next loop; Punch, LoopPlay, LoopStop, Overdub, Undo, Save: the Looper's pedals
-// (shell/looper_jobs.cpp), each on the Remote channel or a channel of its own. None: not a remote CC (it goes on to
-// the tracks), or a value past the end or a press let go (Ignored: taken, nothing done).
+// `index`; LoopNext: the next loop; LoopStart, Punch, LoopPlay, LoopStop, Overdub, LoopClear, LoopClearAll, Undo,
+// HistoryUndo, Save: the Looper's pedals (shell/looper_jobs.cpp), each on the Remote channel or a channel of its own.
+// HistoryUndo is the project's undo/redo (a double tap redoes), not the Looper's overdub-only undo. None: not a
+// remote CC (it goes on to the tracks), or a value past the end or a press let go (Ignored: taken, nothing done).
 struct RemoteJob {
     enum class Kind : uint8_t { None, Ignored, Track, Pattern, Scene, Play, Record,
-                                Loop, LoopNext, Punch, LoopPlay, LoopStop, Overdub, Undo, Save } kind = Kind::None;
+                                Loop, LoopNext, LoopStart, Punch, LoopPlay, LoopStop, LoopClear, LoopClearAll,
+                                Overdub, Undo, HistoryUndo, Save } kind = Kind::None;
     unsigned index = 0;
     PedalAction action = PedalTap; // a Looper pedal row: which gesture it waits for (the rest are one press)
     int loop = -1;                 // a per-loop pedal: L1-L4; -1 the unit rows (all loops or the selected one)

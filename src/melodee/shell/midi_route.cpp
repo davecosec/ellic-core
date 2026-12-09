@@ -52,11 +52,13 @@ namespace {
 RemoteJob::Kind pedal_kind(uint8_t job) {
     using K = RemoteJob::Kind;
     switch (LooperPedalJob(job % LooperPedalJobCount)) {
+    case LoopPedalStart: return K::LoopStart;
     case LoopPedalPunch: return K::Punch;
     case LoopPedalPlay: return K::LoopPlay;
     case LoopPedalStop: return K::LoopStop;
     case LoopPedalOverdub: return K::Overdub;
-    case LoopPedalUndo: return K::Undo;
+    case LoopPedalClear: return K::LoopClear;
+    case LoopPedalUndo: return K::HistoryUndo;
     case LoopPedalSave: return K::Save;
     case LoopPedalNext: return K::LoopNext;
     default: return K::None;
@@ -79,8 +81,22 @@ PedalJobs looper_pedal_jobs(const MidiConfig& config, unsigned channel, unsigned
     add(config.loop_play_cc, config.play_channel, config.play_action, K::LoopPlay);
     add(config.loop_stop_cc, config.stop_channel, config.stop_action, K::LoopStop);
     add(config.overdub_cc, config.overdub_channel, config.overdub_action, K::Overdub);
-    add(config.undo_cc, config.undo_channel, config.undo_action, K::Undo);
+    add(config.undo_cc, config.undo_channel, config.undo_action, K::HistoryUndo);
     add(config.save_cc, config.save_channel, config.save_action, K::Save);
+    add(config.clear_all_cc, config.clear_all_channel, config.clear_all_action, K::LoopClearAll);
+    // The unit pedal: its CC and channel, and what its four gestures do to the Looper as a unit.
+    {
+        const auto& p = config.unit_pedal;
+        if (p.cc == cc && channel == unsigned(looper_pedal_channel(config, p.channel))) {
+            const uint8_t jobs[] {p.tap, p.double_tap, p.hold, p.tap_then_hold};
+            for (unsigned g = 0; g < 4; ++g) {
+                const RemoteJob::Kind kind = pedal_kind(jobs[g]);
+                if (kind == K::None) continue;
+                if (out.count < pedal_jobs_max)
+                    out.jobs[out.count++] = RemoteJob {kind, 0, PedalAction(g), -1};
+            }
+        }
+    }
     // Each loop's own pedal: its CC and channel, and what its four gestures do to that loop.
     for (unsigned n = 0; n < loop_tracks; ++n) {
         const auto& p = config.loop_pedals[n];
@@ -117,9 +133,23 @@ RemoteJob remote_cc(const MidiConfig& config, unsigned channel, unsigned cc, uns
         if (cc == config.loop_play_cc && on(config.play_channel)) return press(K::LoopPlay, PedalAction(config.play_action % PedalActionCount));
         if (cc == config.loop_stop_cc && on(config.stop_channel)) return press(K::LoopStop, PedalAction(config.stop_action % PedalActionCount));
         if (cc == config.overdub_cc && on(config.overdub_channel)) return press(K::Overdub, PedalAction(config.overdub_action % PedalActionCount));
-        if (cc == config.undo_cc && on(config.undo_channel)) return press(K::Undo, PedalAction(config.undo_action % PedalActionCount));
+        if (cc == config.undo_cc && on(config.undo_channel)) return press(K::HistoryUndo, PedalAction(config.undo_action % PedalActionCount));
         if (cc == config.save_cc && on(config.save_channel)) return press(K::Save, PedalAction(config.save_action % PedalActionCount));
-        // A loop's own pedal is taken as remote too, so a port that is not MIDI Config's still lets it through.
+        if (cc == config.clear_all_cc && on(config.clear_all_channel))
+            return press(K::LoopClearAll, PedalAction(config.clear_all_action % PedalActionCount));
+        // The unit pedal, then a loop's own pedal: taken as remote too, so a port that is not MIDI Config's lets both through.
+        {
+            const auto& p = config.unit_pedal;
+            if (p.cc == cc && channel == unsigned(looper_pedal_channel(config, p.channel))) {
+                if (value < 64) return RemoteJob {K::Ignored, 0};
+                const uint8_t jobs[] {p.tap, p.double_tap, p.hold, p.tap_then_hold};
+                for (unsigned g = 0; g < 4; ++g) {
+                    const RemoteJob::Kind kind = pedal_kind(jobs[g]);
+                    if (kind != K::None) return RemoteJob {kind, 0, PedalAction(g), -1};
+                }
+                return RemoteJob {K::Ignored, 0};
+            }
+        }
         for (unsigned n = 0; n < loop_tracks; ++n) {
             const auto& p = config.loop_pedals[n];
             if (p.cc != cc || channel != unsigned(looper_pedal_channel(config, p.channel))) continue;
