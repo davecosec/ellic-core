@@ -62,16 +62,17 @@ inline const char* pedal_action_name(unsigned action) {
     static const char* const names[] {"One tap", "Double tap", "Hold", "Tap then hold"};
     return names[action % PedalActionCount];
 }
-// What a Looper pedal does (MidiConfig::unit_pedal, loop_pedals): Off, or one
-// of the Looper's foot-pedal jobs. Start records an empty loop or plays a
-// stopped one; Clear clears that loop; Undo is the project's undo/redo, not the
-// Looper's overdub-only undo. A pedal has its own CC and channel and one job for
-// each gesture, so four pedals can work L1-L4 one each.
-enum LooperPedalJob : uint8_t { LoopPedalNone, LoopPedalPunch, LoopPedalPlay, LoopPedalStop, LoopPedalOverdub,
-                               LoopPedalUndo, LoopPedalSave, LoopPedalNext, LoopPedalStart, LoopPedalClear,
+// What a Looper pedal does (MidiConfig::unit_pedal, loop_pedals): Off, Select,
+// Arm, Record or Stop. Select moves to the next loop (the unit pedal) or picks
+// that loop (a loop's own pedal). Arm arms an empty loop, or lets an armed one
+// go. Record records an empty loop, closes a take, punches in or out, or plays
+// a stopped loop at the next boundary. Stop closes a recording take and stops,
+// or stops a playing loop at the next boundary. A pedal has its own CC and
+// channel and one job for each gesture, so four pedals can work L1-L4 one each.
+enum LooperPedalJob : uint8_t { LoopPedalNone, LoopPedalSelect, LoopPedalArm, LoopPedalRecord, LoopPedalStop,
                                LooperPedalJobCount };
 inline const char* looper_pedal_job_name(unsigned job) {
-    static const char* const names[] {"Off", "Punch", "Play", "Stop", "Overdub", "Undo", "Save", "Next loop", "Start", "Clear"};
+    static const char* const names[] {"Off", "Select", "Arm", "Record", "Stop"};
     return names[job % LooperPedalJobCount];
 }
 struct LoopPedal {
@@ -104,16 +105,12 @@ struct MidiConfig {
     uint8_t track_cc = 102, pattern_cc = 103, scene_cc = 104, preset_cc = 0, preset_knob = knob_binary_offset;
     uint8_t play_cc = 0, record_cc = 0;
     // Looper pedals (docs/LOOPER.md, docs/guide/midi-and-sync.md): a foot pedal's CCs on the Remote channel or on a
-    // channel of their own (a channel 0 uses remote_channel). loop_cc selects a loop (1..4) or, pressed (64 up), moves
-    // to the next one; next_cc is a row of its own that only moves the selected loop on; punch_cc is the Push cycle;
-    // loop_play_cc plays a stopped loop at the next boundary (and cancels a queued stop); loop_stop_cc stops a playing
-    // loop at the next boundary (a recording take closes on its whole bars); overdub_cc punches in or out only while a
-    // loop plays; undo_cc is the project's undo/redo (Shift + Minus / Plus), not the Looper's overdub undo; save_cc
-    // saves the project (its loop files beside it); clear_all_cc clears L1-L4.
-    // *_action is how that row hears its CC: PedalTap, PedalDoubleTap, PedalHold or PedalTapThenHold. loop_target: 0
-    // the selected loop, 1 every loop (the Looper as one unit, the default). looper_midi: Off, none of them is heard.
-    // Blank until assigned, except L1's pedal below: CC 64 on channel 1, tap Start, double tap Overdub, hold Stop,
-    // tap then hold Clear.
+    // channel of their own (a channel 0 uses remote_channel). The Looper MIDI page edits one table: the unit pedal
+    // (ALL) and L1-L4, each with a CC, a channel and a job for tap, double tap, hold and tap then hold.
+    // The old per-row loop CCs and loop_target stay in the file for compatibility, but the page no longer shows or
+    // uses them: the unit pedal acts on all loops, and a loop's own pedal acts on that loop.
+    // looper_midi: Off, none of them is heard. Blank until assigned, except L1's pedal below: CC 64 on channel 1,
+    // tap Record, double tap Stop, hold Arm, tap then hold Off.
     bool looper_midi = true;
     uint8_t loop_cc = 0, next_cc = 0, punch_cc = 0, loop_play_cc = 0, loop_stop_cc = 0, overdub_cc = 0, undo_cc = 0,
             save_cc = 0, clear_all_cc = 0;
@@ -123,12 +120,12 @@ struct MidiConfig {
             stop_action = PedalTap, overdub_action = PedalTap, undo_action = PedalTap, save_action = PedalTap,
             clear_all_action = PedalTap;
     uint8_t loop_target = 1;
-    // One pedal for the Looper as a unit (all loops, or the selected with loop_target), blank until assigned.
+    // One pedal for the Looper as a unit (all loops), blank until assigned.
     LoopPedal unit_pedal {};
-    // A pedal of one loop of its own, blank except L1: tap Start, double tap Overdub, hold Stop, tap then hold Clear.
-    // L2-L4 stay blank, so one pedal starts one loop; more can be spread later.
+    // A pedal of one loop of its own, filled for L1: tap Record, double tap Stop, hold Arm, tap then hold Off.
+    // L2-L4 stay blank, so one pedal records and stops one loop; more can be spread later.
     std::array<LoopPedal, loop_tracks> loop_pedals {
-        LoopPedal {64, 1, LoopPedalStart, LoopPedalOverdub, LoopPedalStop, LoopPedalClear}};
+        LoopPedal {64, 1, LoopPedalRecord, LoopPedalStop, LoopPedalArm, LoopPedalNone}};
     unsigned cv_ppqn() const { return unsigned(cv_base) * cv_division; }
     bool operator==(const MidiConfig& o) const {
         return port == o.port && in_channel == o.in_channel && out_channel == o.out_channel && pad_in == o.pad_in &&
@@ -207,6 +204,8 @@ template <class Out> void write_midi_config(Out& out, const MidiConfig& m) {
 // One key=value; false when the key is not MIDI Config's.
 inline bool read_midi_config(MidiConfig& m, const std::string& key, int value) {
     auto clamp = [](int v, int lo, int hi) { return std::clamp(v, lo, hi); };
+    // An old job value (Start, Punch, Undo, ...) is outside the five jobs now: read it as Off.
+    auto job = [](int v) { return uint8_t(v >= 0 && v < LooperPedalJobCount ? v : LoopPedalNone); };
     if (key == "midi_port") m.port = MidiPort(clamp(value, 0, int(MidiPort::Count) - 1));
     else if (key == "midi_in_channel") m.in_channel = uint8_t(clamp(value, 0, 16));
     else if (key == "midi_out_channel") m.out_channel = uint8_t(clamp(value, 1, 16));
@@ -259,10 +258,10 @@ inline bool read_midi_config(MidiConfig& m, const std::string& key, int value) {
     else if (key == "remote_loop_target") m.loop_target = uint8_t(clamp(value, 0, 1));
     else if (key == "unit_pedal_cc") m.unit_pedal.cc = uint8_t(clamp(value, 0, 127));
     else if (key == "unit_pedal_channel") m.unit_pedal.channel = uint8_t(clamp(value, 0, 16));
-    else if (key == "unit_pedal_tap") m.unit_pedal.tap = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
-    else if (key == "unit_pedal_double") m.unit_pedal.double_tap = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
-    else if (key == "unit_pedal_hold") m.unit_pedal.hold = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
-    else if (key == "unit_pedal_tap_hold") m.unit_pedal.tap_then_hold = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
+    else if (key == "unit_pedal_tap") m.unit_pedal.tap = job(value);
+    else if (key == "unit_pedal_double") m.unit_pedal.double_tap = job(value);
+    else if (key == "unit_pedal_hold") m.unit_pedal.hold = job(value);
+    else if (key == "unit_pedal_tap_hold") m.unit_pedal.tap_then_hold = job(value);
     else {
         for (unsigned n = 0; n < loop_tracks; ++n) {
             const std::string prefix = "loop" + std::to_string(n + 1) + "_pedal_";
@@ -271,10 +270,10 @@ inline bool read_midi_config(MidiConfig& m, const std::string& key, int value) {
             auto& p = m.loop_pedals[n];
             if (field == "cc") p.cc = uint8_t(clamp(value, 0, 127));
             else if (field == "channel") p.channel = uint8_t(clamp(value, 0, 16));
-            else if (field == "tap") p.tap = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
-            else if (field == "double") p.double_tap = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
-            else if (field == "hold") p.hold = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
-            else if (field == "tap_hold") p.tap_then_hold = uint8_t(clamp(value, 0, LooperPedalJobCount - 1));
+            else if (field == "tap") p.tap = job(value);
+            else if (field == "double") p.double_tap = job(value);
+            else if (field == "hold") p.hold = job(value);
+            else if (field == "tap_hold") p.tap_then_hold = job(value);
             else return false;
             return true;
         }
