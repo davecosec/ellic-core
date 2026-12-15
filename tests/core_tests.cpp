@@ -27,6 +27,7 @@
 #include "melodee/engine/onsets.h"
 #include "melodee/engine/root_find.h"
 #include "melodee/engine/audio_notes.h"
+#include "melodee/shell/note_pattern.h"
 #include "melodee/engine/sampler.h"
 #include "melodee/engine/sfz.h"
 #include "melodee/engine/keygroup.h"
@@ -18944,6 +18945,41 @@ static void pitch_line_notes() {
     CHECK(hear_notes(flute.data(), uint32_t(flute.size()), rate, NoteSound::Voice, false, &status).notes.empty());
 }
 
+static void notes_to_pattern() {
+    auto heard = [](std::initializer_list<HeardNote> notes) { HeardNotes h; h.notes = notes; h.frames = 44100 * 4; h.rate = 44100; return h; };
+    auto note = [](double start, double end, int key = 60, float strength = 2) { return HeardNote {uint32_t(std::lround(start * 44100)), uint32_t(std::lround(end * 44100)), uint8_t(key), 100, strength}; };
+    auto ticks = [](const Pattern& p) { std::vector<uint32_t> out; for (const auto& e : p.events) out.push_back(e.tick); return out; };
+    CHECK(sensitivity_bar(0) == 2 && sensitivity_bar(50) == 1 && sensitivity_bar(100) == 0.5f);
+    NoteTake take;
+    NoteLay lay;
+    lay.ticks_per_frame = 2.0 * 960 / 44100; // 120 BPM
+    lay.bar_ticks = 3840; lay.most = 128 * 3840;
+    Pattern p;
+    CHECK(lay_notes(heard({note(0.25, 0.5), note(0.75, 1)}), take, lay, p));
+    CHECK((ticks(p) == std::vector<uint32_t> {0, 960}) && p.length == 3840 && !p.free && p.events[0].length == 480 && p.events[0].velocity == 100);
+    CHECK(lay_notes(heard({note(0.25, 0.5), note(0.76, 1)}), take, lay, p) && p.events[1].tick == 979); // where it was played, off the grid
+    lay.from_first = false;
+    CHECK(lay_notes(heard({note(0.25, 0.5), note(0.75, 1)}), take, lay, p) && (ticks(p) == std::vector<uint32_t> {480, 1440}));
+    CHECK(lay_notes(heard({note(0.25, 0.5), note(1.75, 2.1)}), take, lay, p) && p.length == 7680);
+    lay.length = 3840;
+    CHECK(lay_notes(heard({note(0.25, 0.5), note(1.75, 2.1), note(2.2, 2.4)}), take, lay, p));
+    CHECK(p.length == 3840 && p.events.size() == 2 && p.events[1].tick + p.events[1].length == 3840);
+    lay.length = 0; lay.most = 3840; // no longer than a clip may be
+    CHECK(lay_notes(heard({note(0.25, 0.5), note(2.2, 2.4)}), take, lay, p) && p.length == 3840 && p.events.size() == 1);
+    lay.most = 128 * 3840; lay.from_first = true;
+    const auto faint = heard({note(0, 0.5, 60, 1.2f), note(0.5, 1, 64, 0.7f)});
+    CHECK(lay_notes(faint, take, lay, p) && p.events.size() == 1);
+    take.sensitivity = 100;
+    CHECK(lay_notes(faint, take, lay, p) && p.events.size() == 2);
+    take.sensitivity = 50;
+    // A key struck again too faintly to keep: the note before rings on through it.
+    CHECK(lay_notes(heard({note(0, 0.5), note(0.5, 1, 60, 0.7f)}), take, lay, p) && p.events.size() == 1 && p.events[0].length == 1920);
+    CHECK(lay_notes(heard({note(0, 0.5), note(0.8, 1, 60, 0.7f)}), take, lay, p) && p.events.size() == 1 && p.events[0].length == 960);
+    const Pattern before = p;
+    CHECK(!lay_notes(heard({note(0, 0.5, 60, 0.7f)}), take, lay, p) && p == before);
+    CHECK(!lay_notes(heard({}), take, lay, p) && p == before);
+}
+
 static void* run_tests(void*) {
     tape_timeline_tests();
     halfband_tests();
@@ -19105,6 +19141,7 @@ static void* run_tests(void*) {
     mpc_signatures();
     audio_notes();
     pitch_line_notes();
+    notes_to_pattern();
     std::puts("core ok");
     return nullptr;
 }
