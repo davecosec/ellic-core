@@ -19,8 +19,12 @@ struct NoteLay {
 };
 // The strength a note needs at a SENSITIVITY of 0..100: 2 down to 0.5, 1 at 50.
 float sensitivity_bar(unsigned sensitivity);
+struct NoteRest {                // what lay_notes() left out, for the screen
+    std::vector<Event> left_out; // the faint ones, where they would be
+    uint32_t origin = 0;         // the take's frame at tick 0
+};
 // Lays the notes strong enough into `out` (its events, length and free length; the rest stays). False, and `out` as
 // it was, when there is none.
-bool lay_notes(const HeardNotes& heard, const NoteTake& take, const NoteLay& lay, Pattern& out);
+bool lay_notes(const HeardNotes& heard, const NoteTake& take, const NoteLay& lay, Pattern& out, NoteRest* rest = nullptr);
 
 } // namespace melodee

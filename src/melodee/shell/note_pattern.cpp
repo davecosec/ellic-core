@@ -20,8 +20,9 @@ static std::vector<AudioNote> kept_notes(const HeardNotes& heard, float bar) {
     return out;
 }
 
-bool lay_notes(const HeardNotes& heard, const NoteTake& take, const NoteLay& lay, Pattern& out) {
-    const auto notes = kept_notes(heard, sensitivity_bar(take.sensitivity));
+bool lay_notes(const HeardNotes& heard, const NoteTake& take, const NoteLay& lay, Pattern& out, NoteRest* rest) {
+    const float bar = sensitivity_bar(take.sensitivity);
+    const auto notes = kept_notes(heard, bar);
     if (notes.empty() || !lay.bar_ticks) return false;
     const uint32_t origin = lay.from_first ? notes.front().start : 0;
     auto tick = [&](uint32_t frame) { return uint32_t(std::lround((frame - origin) * lay.ticks_per_frame)); };
@@ -32,16 +33,22 @@ bool lay_notes(const HeardNotes& heard, const NoteTake& take, const NoteLay& lay
         length = (end + lay.bar_ticks - 1) / lay.bar_ticks * lay.bar_ticks;
         if (lay.most) length = std::min(length, lay.most);
     }
-    Pattern laid;
-    for (const auto& note : notes) {
-        Event e;
+    auto event = [&](const AudioNote& note, Event& e) { // false: past the end
         e.tick = tick(note.start);
-        if (e.tick >= length) continue;
+        if (e.tick >= length) return false;
         e.length = std::clamp<uint32_t>(tick(note.end) - e.tick, 1, length - e.tick);
         e.key = note.key; e.velocity = note.velocity;
-        laid.add(e);
-    }
+        return true;
+    };
+    Pattern laid;
+    for (const auto& note : notes) if (Event e; event(note, e)) laid.add(e);
     if (laid.events.empty()) return false;
+    if (rest) {
+        rest->origin = origin;
+        rest->left_out.clear();
+        for (const auto& note : heard.notes)
+            if (Event e; note.strength < bar && note.start >= origin && event(note, e)) rest->left_out.push_back(e);
+    }
     out.events = std::move(laid.events);
     out.length = length;
     out.free = false;

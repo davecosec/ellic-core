@@ -19020,6 +19020,9 @@ static void notes_to_pattern() {
     lay.most = 128 * 3840; lay.from_first = true;
     const auto faint = heard({note(0, 0.5, 60, 1.2f), note(0.5, 1, 64, 0.7f)});
     CHECK(lay_notes(faint, take, lay, p) && p.events.size() == 1);
+    NoteRest rest; // what was left out, where it would be, and where the clip starts in the take
+    const auto early = heard({note(0.1, 0.2, 59, 0.6f), note(0.25, 0.5, 60, 1.2f), note(0.75, 1, 64, 0.7f)});
+    CHECK(lay_notes(early, take, lay, p, &rest) && rest.origin == 11025 && rest.left_out.size() == 1 && rest.left_out[0].key == 64 && rest.left_out[0].tick == 960);
     take.sensitivity = 100;
     CHECK(lay_notes(faint, take, lay, p) && p.events.size() == 2);
     take.sensitivity = 50;
