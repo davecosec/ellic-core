@@ -3,6 +3,7 @@
 #include "melodee/engine/audio_notes.h"
 #include "melodee/engine/fft.h"
 #include "melodee/engine/pitch_line.h"
+#include "melodee/engine/sound_rate.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -65,32 +66,8 @@ void add_scaled(float* to, const float* from, float by, unsigned n) {
 }
 double hz_of(double key) { return 440 * std::exp2((key - 69) / 12); }
 
-// The sound at 22050 Hz after `lead` hops of silence: a windowed sinc, its kernel read from a table.
-std::vector<float> to_rate(const float* in, uint32_t frames, float from) {
-    const double step = from / rate, cut = std::min(0.45 * from, 10000.0) / from; // cycles a frame
-    const int half = int(std::ceil(16 * std::max(step, 1.0)));
-    constexpr int fine = 256;
-    std::vector<float> kernel(size_t(half) * fine + 2);
-    for (size_t k = 0; k < kernel.size(); ++k) {
-        const double x = double(k) / fine, w = std::min(1.0, x / half);
-        const double window = 0.42 + 0.5 * std::cos(M_PI * w) + 0.08 * std::cos(2 * M_PI * w);
-        kernel[k] = float((x == 0 ? 2 * cut : std::sin(2 * M_PI * cut * x) / (M_PI * x)) * window);
-    }
-    const size_t count = size_t(frames / step), before = size_t(lead) * hop;
-    std::vector<float> out(before + count);
-    for (size_t m = 0; m < count; ++m) {
-        const double centre = m * step;
-        const long low = std::max(0L, long(std::ceil(centre - half))), high = std::min(long(frames) - 1, long(std::floor(centre + half)));
-        float sum = 0;
-        for (long n = low; n <= high; ++n) {
-            const float at = float(std::fabs(double(n) - centre) * fine);
-            const unsigned k = unsigned(at);
-            sum += in[n] * (kernel[k] + (kernel[k + 1] - kernel[k]) * (at - float(k)));
-        }
-        out[before + m] = sum;
-    }
-    return out;
-}
+// The sound at 22050 Hz after `lead` hops of silence.
+std::vector<float> to_rate(const float* in, uint32_t frames, float from) { return at_rate(in, frames, from, rate, 10000, size_t(lead) * hop); }
 
 // The magnitudes of two windows centred on `at` and `at + hop` through one transform.
 struct Spectra {

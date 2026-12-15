@@ -27,6 +27,7 @@
 #include "melodee/engine/onsets.h"
 #include "melodee/engine/root_find.h"
 #include "melodee/engine/audio_notes.h"
+#include "melodee/engine/note_sections.h"
 #include "melodee/shell/note_pattern.h"
 #include "melodee/engine/sampler.h"
 #include "melodee/engine/sfz.h"
@@ -19071,6 +19072,71 @@ static void notes_from_starts() {
     CHECK(hear_notes(hum.data(), uint32_t(hum.size()), 44100, NoteSound::Guitar, true, {{0.5, 43, 2}}, &status).notes.empty());
 }
 
+// What the note network reads and gives (engine/note_sections.h), beside the network's own code in Python.
+static void note_sections() {
+    std::vector<float> x(4800); // at 16 kHz, after the silence put before it
+    for (size_t n = 0; n < x.size(); ++n) { const double t = double(n + 3200) / 16000; x[n] = float(0.3 * std::sin(2 * M_PI * 220 * t) + 0.1 * std::sin(2 * M_PI * 1870 * t)); }
+    const auto spectrum = note_spectrum(x);
+    CHECK(spectrum.size() == 51 * section_bands);
+    struct Value { unsigned frame, band; float level; };
+    for (const Value& v : {Value {0, 0, -100}, {0, 100, -100}, {19, 14, 24.5811f}, {19, 13, 24.2145f}, {19, 15, 19.8243f}, {19, 60, -28.7811f}, {19, 150, -26.3186f}, {20, 14, 27.4287f},
+                           {20, 13, 26.8006f}, {20, 15, 21.2925f}, {20, 60, -28.2529f}, {20, 150, -25.79f}, {30, 14, 31.8927f}, {30, 13, 30.2655f}, {30, 15, 19.9347f}})
+        CHECK(std::fabs(spectrum[v.frame * section_bands + v.band] - v.level) < 0.02f);
+    CHECK(note_spectrum({}).size() == 21 * section_bands);
+
+    // Every frame from one section: the first's start, then each section from its 50th frame on.
+    const std::pair<unsigned, size_t> lengths[] {{1, 1}, {501, 1}, {502, 2}, {901, 2}, {902, 3}, {3000, 8}, {6000, 15}};
+    for (const auto& [frames, count] : lengths) {
+        const auto starts = section_starts(frames);
+        CHECK(starts.size() == count);
+        std::vector<float> whole(size_t(frames) * section_bands), onsets(size_t(frames) * section_keys, -1);
+        for (unsigned t = 0; t < frames; ++t) whole[size_t(t) * section_bands + 7] = float(t);
+        for (size_t i = 0; i < starts.size(); ++i) {
+            CHECK(starts[i] == i * 400);
+            const auto in = section_input(whole, starts[i]);
+            CHECK(in.size() == size_t(section_frames) * section_bands);
+            CHECK(in[7] == float(starts[i]));
+            if (starts[i] + section_frames > frames) CHECK(in.back() == -100); // silence past the end
+            std::vector<float> found(size_t(section_frames) * section_keys, float(i));
+            keep_section(found, starts[i], onsets);
+        }
+        bool right = true;
+        for (unsigned t = 0; t < frames; ++t) {
+            const float from = float(t < 50 ? 0 : std::min<size_t>((t - 50) / 400, starts.size() - 1));
+            for (unsigned k = 0; k < section_keys; ++k) right = right && onsets[size_t(t) * section_keys + k] == from;
+        }
+        CHECK(right);
+    }
+
+    std::vector<float> onsets(1000 * section_keys);
+    auto hill = [&](unsigned frame, int key, float high) { // three frames each side
+        for (int d = -3; d <= 3; ++d) if (int(frame) + d >= 0) onsets[size_t(int(frame) + d) * section_keys + size_t(key - 21)] = high * float(4 - std::abs(d)) / 4;
+    };
+    hill(20, 40, 0.9f);   // the sound's first moment
+    hill(450, 52, 0.6f);  // where two sections meet
+    hill(600, 60, 0.29f); // a faint one
+    hill(700, 62, 0.14f); // none
+    const auto starts = start_peaks(onsets);
+    CHECK(starts.size() == 3);
+    if (starts.size() == 3) {
+        CHECK(starts[0].key == 40 && std::fabs(starts[0].seconds) < 1e-6 && std::fabs(starts[0].strength - 3) < 1e-4f);
+        CHECK(starts[1].key == 52 && std::fabs(starts[1].seconds - 4.3) < 1e-6 && std::fabs(starts[1].strength - 2) < 1e-4f);
+        CHECK(starts[2].key == 60 && starts[2].strength < 1 && starts[2].strength > 0.9f);
+    }
+    onsets.assign(onsets.size(), 0.5f); // level: no peak in it
+    CHECK(start_peaks(onsets).empty() && start_peaks({}).empty());
+
+    for (float rate : {44100.0f, 48000.0f, 96000.0f, 16000.0f}) { // the same sound at 16 kHz, whatever it was recorded at
+        std::vector<float> tone(unsigned(rate), 0.0f);
+        for (size_t n = 0; n < tone.size(); ++n) tone[n] = 0.5f * float(std::sin(2 * M_PI * 440 * n / rate));
+        const auto low = sound_16k(tone.data(), uint32_t(tone.size()), rate);
+        CHECK(low.size() == 16000);
+        float off = 0;
+        for (size_t n = 100; n + 100 < low.size(); ++n) off = std::max(off, std::fabs(low[n] - 0.5f * float(std::sin(2 * M_PI * 440 * n / 16000))));
+        CHECK(off < 0.002f);
+    }
+}
+
 // A string left ringing under the next: Mono is one note at a time, and the bend of the one struck last is kept.
 static void mono_is_one_note() {
     const float rate = 44100;
@@ -19385,6 +19451,7 @@ static void* run_tests(void*) {
     hum_is_no_note();
     mono_is_one_note();
     notes_from_starts();
+    note_sections();
     notes_with_bends();
     notes_to_pattern();
     std::puts("core ok");
