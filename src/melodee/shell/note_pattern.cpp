@@ -139,10 +139,10 @@ bool lay_notes(const HeardNotes& heard, const NoteTake& take, const NoteLay& lay
         return true;
     };
     Pattern laid;
-    std::vector<std::vector<Moved>> moved(take.bends == NoteBends::Off ? 0 : notes.size());
+    std::vector<std::vector<Moved>> moved(take.bending() == NoteBends::Off ? 0 : notes.size());
     for (size_t n = 0; n < moved.size(); ++n) moved[n] = movement(heard, notes, n);
     for (size_t n = 0; n < notes.size(); ++n) {
-        const auto parts = take.bends == NoteBends::Steps ? in_steps(notes[n], moved[n], heard.rate) : std::vector<AudioNote> {notes[n]};
+        const auto parts = take.bending() == NoteBends::Steps ? in_steps(notes[n], moved[n], heard.rate) : std::vector<AudioNote> {notes[n]};
         for (const auto& part : parts) if (Event e; event(part, e)) laid.add(e);
     }
     if (laid.events.empty()) return false;
@@ -153,7 +153,7 @@ bool lay_notes(const HeardNotes& heard, const NoteTake& take, const NoteLay& lay
             if (Event e; note.strength < bar && note.start >= origin && event(note, e)) rest->left_out.push_back(e);
     }
     if (lay.bend_lane >= 0) out.clear_lane(unsigned(lay.bend_lane), 0);
-    if (lay.bend_lane >= 0 && take.bends == NoteBends::Bend) {
+    if (lay.bend_lane >= 0 && take.bending() == NoteBends::Bend) {
         const size_t room = motion_points - std::min<size_t>(out.motion.size(), motion_points);
         for (double apart = 0.01; ; apart *= 2) { // 10 ms, or as far as they have to be to fit
             std::vector<MotionPoint> points;

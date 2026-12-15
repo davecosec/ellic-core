@@ -17,7 +17,7 @@ struct AudioNote {
 };
 struct HeardNotes {
     std::vector<AudioNote> notes; // by start, then key
-    std::vector<float> line;      // the pitch (a MIDI key with its fraction) every `line_step` frames, NaN where there is none
+    std::vector<float> line;      // the pitch (a MIDI key with its fraction) every `line_step` frames, NaN where there is none; nothing for a Piano
     double line_step = 0;
     uint32_t frames = 0;
     float rate = 0;

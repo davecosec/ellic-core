@@ -19023,7 +19023,7 @@ static void hum_is_no_note() {
         };
         const auto alone = hum(rate > 50000 ? 2 : 4);
         CHECK(only_hum(alone.data(), uint32_t(alone.size()), rate));
-        for (NoteSound sound : {NoteSound::Voice, NoteSound::Guitar, NoteSound::Bass, NoteSound::Other}) for (bool poly : {false, true})
+        for (NoteSound sound : {NoteSound::Voice, NoteSound::Guitar, NoteSound::Bass, NoteSound::Piano, NoteSound::Other}) for (bool poly : {false, true})
             CHECK(hear_notes(alone.data(), uint32_t(alone.size()), rate, sound, poly).notes.empty());
         if (rate > 50000 || level > 0.005f) continue;
         for (NoteSound sound : {NoteSound::Guitar, NoteSound::Bass}) for (bool poly : {false, true}) {
@@ -19065,6 +19065,20 @@ static void notes_from_starts() {
         CHECK(twice.notes.size() == 2 && twice.notes[0].end == twice.notes[1].start);
         // Past the end, or of no key there is: left out.
         CHECK(hear_notes(x.data(), uint32_t(x.size()), rate, NoteSound::Guitar, true, {{9, 52, 2}, {-1, 52, 2}, {1, 200, 2}, {1, 3, 2}}).notes.empty());
+    }
+    // A piano has all its 88 keys, and none of them bends: no line for a bend to be read from.
+    std::vector<float> wide(44100 * 3);
+    std::vector<NoteStart> keys;
+    for (int key : {21, 27, 60, 97, 108}) { pluck(wide, 44100, {key}, 0.1 + 0.5 * double(keys.size()), 0.6, 0.15f); keys.push_back({0.1 + 0.5 * double(keys.size()), uint8_t(key), 2}); }
+    for (bool poly : {false, true}) {
+        const auto piano = hear_notes(wide.data(), uint32_t(wide.size()), 44100, NoteSound::Piano, poly, keys);
+        CHECK(heard_as(piano, {{21, 0.1}, {27, 0.6}, {60, 1.1}, {97, 1.6}, {108, 2.1}}));
+        CHECK(piano.line.empty());
+        CHECK(std::all_of(piano.notes.begin(), piano.notes.end(), [](const AudioNote& n) { return n.end > n.start + 44100 / 20; }));
+        const auto guitar = hear_notes(wide.data(), uint32_t(wide.size()), 44100, NoteSound::Guitar, poly, keys);
+        CHECK(guitar.notes.size() == 1 && !guitar.line.empty());
+        const auto found = hear_notes(wide.data(), uint32_t(wide.size()), 44100, NoteSound::Piano, poly); // without the network
+        CHECK(found.line.empty() && std::any_of(found.notes.begin(), found.notes.end(), [](const AudioNote& n) { return n.key == 60; }));
     }
     std::vector<float> hum(44100 * 2);
     for (size_t n = 0; n < hum.size(); ++n) hum[n] = 0.003f * float(std::sin(2 * M_PI * 50 * n / 44100));

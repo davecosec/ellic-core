@@ -436,8 +436,7 @@ std::vector<AudioNote> strummed_notes(const std::vector<float>& x, const Tuning&
     return rung(x, hops, spectrum, bins, tune.power, struck, status);
 }
 
-std::vector<AudioNote> started_notes(const std::vector<float>& x, const Tuning& tune, bool several, bool humming, const std::vector<NoteStart>& starts, HearStatus* status) {
-    constexpr int low = 28, high = 96; // a seven-string's, and all the frets
+std::vector<AudioNote> started_notes(const std::vector<float>& x, const Tuning& tune, int low, int high, bool several, bool humming, const std::vector<NoteStart>& starts, HearStatus* status) {
     constexpr uint32_t together = uint32_t(rate * 0.05f);
     const unsigned hops = unsigned(x.size() / hop);
     if (hops < 4) return {};
@@ -512,20 +511,25 @@ HeardNotes hear(const float* mono, uint32_t frames, float own_rate, NoteSound so
     heard.frames = frames; heard.rate = own_rate;
     if (!mono || !frames || own_rate <= 0 || stopped(status)) return heard;
     const std::vector<float> x = to_rate(mono, frames, own_rate);
-    const bool several = poly && sound != NoteSound::Voice, plucked = starts || several || sound == NoteSound::Guitar || sound == NoteSound::Bass;
+    const bool several = poly && sound != NoteSound::Voice, piano = sound == NoteSound::Piano;
+    const bool plucked = starts || several || piano || sound == NoteSound::Guitar || sound == NoteSound::Bass;
     int low = 38, high = 84; // a guitar's, dropped tunings and its high frets too
     float lowest_hz = 75, highest_hz = 1400;
     if (sound == NoteSound::Bass) { low = 26; high = 67; lowest_hz = 28; highest_hz = 420; }
-    if (sound == NoteSound::Other) { low = 28; high = 96; lowest_hz = 60; highest_hz = 2200; }
+    if (sound == NoteSound::Other || piano) { low = 28; high = 96; lowest_hz = 60; highest_hz = 2200; }
     if (sound == NoteSound::Voice) { lowest_hz = 70; highest_hz = 1100; }
     const Ground under = ground(x);
     if (under.all) { progress(status, 1); return heard; }
-    if (starts) heard.notes = started_notes(x, several ? chords : lines, several, under.first, *starts, status);
+    if (starts) { // with the network: a piano's 88 keys; a seven-string's and all the frets
+        if (piano) { low = 21; high = 108; } else { low = 28; high = 96; }
+        heard.notes = started_notes(x, several ? chords : lines, low, high, several, under.first, *starts, status);
+    }
     else if (plucked) heard.notes = strummed_notes(x, several ? chords : lines, low, high, under.first, status);
-    PitchLine pitch = pitch_line(x, lowest_hz, highest_hz, status);
+    PitchLine pitch;
+    if (!piano) pitch = pitch_line(x, lowest_hz, highest_hz, status); // its keys do not bend
     if (!plucked && !stopped(status)) heard.notes = line_notes(pitch);
     if (stopped(status)) { heard.notes.clear(); return heard; }
-    if (plucked) follow_bends(heard.notes, pitch.midi, several);
+    if (plucked && !piano) follow_bends(heard.notes, pitch.midi, several);
     if (several) { // only where one note sounds alone has the sound one pitch
         std::vector<uint8_t> ringing(pitch.midi.size(), 0);
         for (const auto& note : heard.notes)

@@ -9,7 +9,7 @@
 // shell/note_pattern.h lays them into a clip). Plain data, kept with the input settings (model/input_config.h).
 namespace melodee {
 
-enum class NoteSound : uint8_t { Voice, Guitar, Bass, Other, Count }; // what is played; kept in settings: add at the end
+enum class NoteSound : uint8_t { Voice, Guitar, Bass, Piano, Other, Count }; // what is played; kept in settings: add at the end
 enum class NoteBends : uint8_t {
     Off,   // a bent note is one plain note
     Steps, // each semitone a bend arrives at is a note
@@ -25,6 +25,7 @@ struct NoteTake {
     uint8_t range = 0;        // index into note_ranges
     uint8_t sensitivity = 50; // 0..100: how faint a note is kept
     bool chords() const { return poly && sound != NoteSound::Voice; } // a voice sings one note at a time
+    NoteBends bending() const { return sound == NoteSound::Piano ? NoteBends::Off : bends; } // a piano's keys do not bend
     void clamp() {
         sound = NoteSound(std::min<unsigned>(unsigned(sound), unsigned(NoteSound::Count) - 1));
         bends = NoteBends(std::min<unsigned>(unsigned(bends), unsigned(NoteBends::Count) - 1));
