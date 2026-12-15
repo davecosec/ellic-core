@@ -421,6 +421,47 @@ std::vector<AudioNote> strummed_notes(const std::vector<float>& x, const Tuning&
     return out;
 }
 
+// A string bent away from its key no longer rings there, so its note was ended as the bend began: it goes on for as long
+// as the pitch moves on from there without a jump, up to the next note. Faint notes found along the bend are the bend.
+void follow_bends(std::vector<AudioNote>& notes, const std::vector<float>& line) {
+    constexpr uint32_t step = PitchLine::step;
+    constexpr float jump = 1.2f, bent = 0.4f; // semitones: a value on, and away from the key
+    constexpr int held = 5;                   // values that far away: 60 ms, else the end of a note that wavers
+    std::vector<std::pair<AudioNote, uint32_t>> bends; // the note as it now is, and where it ended
+    for (auto& note : notes) {
+        if (note.strength < 1) continue;
+        uint32_t limit = uint32_t(line.size()) * step;
+        bool alone = true;
+        for (const auto& other : notes) {
+            if (&other == &note || other.strength < 1) continue;
+            if (other.start > note.start) limit = std::min(limit, other.start);
+            if (other.start <= note.end && other.end > note.end) alone = false;
+        }
+        if (!alone) continue;
+        size_t t = note.end / step, good = t;
+        float last = std::numeric_limits<float>::quiet_NaN();
+        int away = 0; // values away from the key
+        for (size_t back = t, n = 0; n < 4 && back > note.start / step && std::isnan(last); ++n, --back) if (back < line.size()) last = line[back];
+        if (std::isnan(last) || std::fabs(last - float(note.key)) > 1.5f) continue;
+        for (; t < line.size() && t * step < limit && t <= good + 2; ++t) {
+            if (std::isnan(line[t]) || std::fabs(line[t] - last) > jump) continue;
+            last = line[t]; good = t;
+            away += std::fabs(last - float(note.key)) > bent;
+        }
+        if (away < held) continue;
+        const uint32_t was = note.end;
+        note.end = std::max(note.end, std::min(uint32_t(good + 1) * step, limit));
+        bends.push_back({note, was});
+    }
+    notes.erase(std::remove_if(notes.begin(), notes.end(), [&](const AudioNote& note) {
+        if (note.strength >= 1) return false;
+        return std::any_of(bends.begin(), bends.end(), [&](const auto& b) {
+            const size_t at = note.start / step + 1;
+            return note.start + 4 * step >= b.second && note.start < b.first.end && at < line.size() && std::fabs(line[at] - float(note.key)) < 1.5f;
+        });
+    }), notes.end());
+}
+
 } // namespace
 
 HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSound sound, bool poly, HearStatus* status) {
@@ -438,6 +479,7 @@ HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSo
     PitchLine pitch = pitch_line(x, lowest_hz, highest_hz, status);
     if (!plucked && !stopped(status)) heard.notes = line_notes(pitch);
     if (stopped(status)) { heard.notes.clear(); return heard; }
+    if (plucked) follow_bends(heard.notes, pitch.midi);
     if (several) { // only where one note sounds alone has the sound one pitch
         std::vector<uint8_t> ringing(pitch.midi.size(), 0);
         for (const auto& note : heard.notes)

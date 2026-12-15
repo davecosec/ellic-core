@@ -18985,6 +18985,16 @@ static void pitch_line_notes() {
     const auto mixed = hear_notes(both.data(), uint32_t(both.size()), rate, NoteSound::Guitar, true);
     CHECK(heard_as(mixed, {{45, 0}, {50, 0}, {59, 1}}));
     CHECK(std::isnan(at(mixed, 0.2)) && std::fabs(at(mixed, 1.2) - 59) < 0.1f);
+    // A string bent up and back is one note for as long as it sounds, at the key it was struck on.
+    for (bool poly : {false, true}) for (int semitones : {1, 2}) for (int key : {52, 64}) {
+        std::vector<float> bent(size_t(rate * 2.2f));
+        sing(bent, rate, 0.1, 1.1, 0.005, [&](double t) { return key + semitones * std::clamp(std::min((t - 0.3) / 0.2, (1.0 - t) / 0.2), 0.0, 1.0); });
+        sing(bent, rate, 1.3, 0.5, 0.005, [&](double) { return key + 3; });
+        const auto h = hear_notes(bent.data(), uint32_t(bent.size()), rate, NoteSound::Guitar, poly);
+        CHECK(heard_as(h, {{key, 0.1}, {key + 3, 1.3}}));
+        for (const auto& note : h.notes) if (note.key == key && note.strength >= 1) CHECK(note.end > rate * 1.05f && note.end <= rate * 1.31f);
+        CHECK(std::fabs(at(h, 0.75) - key - semitones) < 0.15f);
+    }
     std::vector<float> nothing(size_t(rate * 2)), hiss(size_t(rate * 2));
     std::mt19937 random(7);
     std::normal_distribution<float> normal(0, 0.01f);
@@ -18996,6 +19006,76 @@ static void pitch_line_notes() {
     CHECK(hear_notes(flute.data(), uint32_t(flute.size()), rate, NoteSound::Voice, false, &status).notes.empty());
 }
 
+static void notes_with_bends() {
+    constexpr double rate = 44100, step = 512;
+    // Notes of 1.1 s from 0.1 s, the pitch under them by `pitch` (seconds, a key with its fraction).
+    auto heard = [&](std::vector<AudioNote> notes, double seconds, const std::function<double(double)>& pitch) {
+        HeardNotes h;
+        h.notes = std::move(notes); h.rate = float(rate); h.line_step = step; h.frames = uint32_t(seconds * rate);
+        for (double t = 0; t < seconds; t += step / rate) h.line.push_back(float(pitch(t)));
+        return h;
+    };
+    auto note = [&](double start, double end, int key) { return AudioNote {uint32_t(start * rate), uint32_t(end * rate), uint8_t(key), 100, 2}; };
+    auto bend = [](double up, double base = 64) { // up over 0.2 s, held 0.3 s, back over 0.2 s
+        return [=](double t) { t -= 0.1; return base + up * (t < 0.2 ? 0 : t < 0.4 ? (t - 0.2) / 0.2 : t < 0.7 ? 1 : t < 0.9 ? (0.9 - t) / 0.2 : 0); };
+    };
+    NoteTake take;
+    NoteLay lay;
+    lay.ticks_per_frame = 2.0 * 960 / rate; lay.bar_ticks = 3840; lay.most = 128 * 3840; lay.bend_lane = motion_bend;
+    const auto one = heard({note(0.1, 1.2, 64)}, 1.5, bend(2));
+    auto lane = [&](const Pattern& p, int param) { std::vector<std::pair<uint32_t, int>> out; for (const auto& m : p.motion) if (int(m.param) == param) out.push_back({m.tick, m.value}); return out; };
+    auto most = [](const std::vector<std::pair<uint32_t, int>>& l) { int v = -999; for (const auto& p : l) v = std::max(v, p.second); return v; };
+    auto laid = [&](const HeardNotes& h) { Pattern p; CHECK(lay_notes(h, take, lay, p)); return p; };
+    const uint32_t end = uint32_t(std::lround(1.1 * 1920));
+
+    Pattern p = laid(one); // Off
+    CHECK(p.events.size() == 1 && p.events[0].key == 64 && p.motion.empty() && p.events[0].length == end);
+
+    take.bends = NoteBends::Steps;
+    p = laid(one);
+    CHECK(p.motion.empty() && p.events.size() == 3);
+    if (p.events.size() == 3) {
+        CHECK(p.events[0].key == 64 && p.events[1].key == 66 && p.events[2].key == 64);
+        CHECK(p.events[0].tick + p.events[0].length == p.events[1].tick && p.events[1].tick + p.events[1].length == p.events[2].tick && p.events[2].tick + p.events[2].length == end);
+        CHECK(std::abs(int(p.events[1].tick) - 768) < 70 && std::abs(int(p.events[2].tick) - 1728) < 70); // where each pitch is reached
+    }
+    const auto vibrato = [](double t) { return 64 + 0.5 * std::sin(2 * M_PI * 5.5 * t); };
+    CHECK(laid(heard({note(0.1, 1.2, 64)}, 1.5, vibrato)).events.size() == 1);
+
+    take.bends = NoteBends::Bend;
+    p = laid(one);
+    auto l = lane(p, motion_bend);
+    CHECK(p.events.size() == 1 && p.events[0].length == end && !l.empty() && most(l) == 63 && l.back().second == 0 && l.back().first <= end);
+    for (const auto& m : p.motion) CHECK(!m.ramp && !m.lock());
+    for (size_t n = 1; n < l.size(); ++n) CHECK(l[n].second != l[n - 1].second && (l[n].first - l[n - 1].first >= 19 || n + 1 == l.size()));
+    lay.semitones = 12;
+    CHECK(most(lane(laid(one), motion_bend)) == 11);
+    lay.semitones = 2;
+    l = lane(laid(heard({note(0.1, 1.2, 64)}, 1.5, bend(3))), motion_bend);
+    CHECK(most(l) == 63 && l.back().second == 0);
+    l = lane(laid(heard({note(0.1, 1.2, 64)}, 1.5, bend(-3))), motion_bend);
+    int least = 999; for (const auto& m : l) least = std::min(least, m.second);
+    CHECK(least == -64 && l.back().second == 0);
+    CHECK(laid(heard({note(0.1, 1.2, 64)}, 1.5, [](double) { return 63.8; })).motion.empty()); // 20 cents flat all along: no bend
+    CHECK(laid(heard({note(0.1, 1.2, 64)}, 1.5, [](double t) { return t > 0.5 && t < 0.53 ? 52.0 : 64.0; })).motion.empty()); // a moment read an octave low
+    lay.bend_lane = 9; lay.bend_low = 0; lay.bend_high = 127; lay.bend_centre = 64; // a MIDI track's
+    l = lane(laid(one), 9);
+    CHECK(!l.empty() && most(l) == 127 && l.back().second == 64);
+    lay.bend_lane = motion_bend; lay.bend_low = -64; lay.bend_high = 63; lay.bend_centre = 0;
+    // Back at 0 by the next note, though the string is still up.
+    l = lane(laid(heard({note(0.1, 0.8, 64), note(0.78, 1.2, 70)}, 1.5, [&](double t) { return t < 0.8 ? bend(2)(t) : 70; })), motion_bend);
+    CHECK(!l.empty() && l.back().second == 0 && l.back().first <= uint32_t(std::lround(0.68 * 1920)));
+    CHECK(laid(heard({note(0.1, 1.2, 64), note(0.2, 1.1, 71)}, 1.5, bend(2))).motion.empty()); // two sound together
+    take.bends = NoteBends::Steps;
+    CHECK(laid(heard({note(0.1, 1.2, 64), note(0.2, 1.1, 71)}, 1.5, bend(2))).events.size() == 2);
+    take.bends = NoteBends::Bend;
+    l = lane(laid(heard({note(0.1, 60, 64)}, 60.2, vibrato)), motion_bend);
+    CHECK(l.size() > 1000 && l.size() <= 8192 && l.back().second == 0);
+    Pattern other; // what else moves stays
+    MotionPoint m; m.tick = 10; m.param = 3; m.value = 50;
+    other.write_motion(m);
+    CHECK(lay_notes(one, take, lay, other) && lane(other, 3).size() == 1 && most(lane(other, motion_bend)) == 63);
+}
 static void notes_to_pattern() {
     auto heard = [](std::initializer_list<AudioNote> notes) { HeardNotes h; h.notes = notes; h.frames = 44100 * 4; h.rate = 44100; return h; };
     auto note = [](double start, double end, int key = 60, float strength = 2) { return AudioNote {uint32_t(std::lround(start * 44100)), uint32_t(std::lround(end * 44100)), uint8_t(key), 100, strength}; };
@@ -19196,6 +19276,7 @@ static void* run_tests(void*) {
     mpc_signatures();
     audio_notes();
     pitch_line_notes();
+    notes_with_bends();
     notes_to_pattern();
     std::puts("core ok");
     return nullptr;
