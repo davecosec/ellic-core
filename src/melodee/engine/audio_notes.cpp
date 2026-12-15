@@ -2,11 +2,13 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/engine/audio_notes.h"
 #include "melodee/engine/fft.h"
+#include "melodee/engine/pitch_line.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>
 #include <cstring>
+#include <limits>
 
 // How it hears chords: first the strums and plucks, where the sound jumps (a
 // spectral flux that ignores vibrato); then, at each, which keys began. The
@@ -426,16 +428,29 @@ HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSo
     heard.frames = frames; heard.rate = own_rate;
     if (!mono || !frames || own_rate <= 0 || stopped(status)) return heard;
     const std::vector<float> x = to_rate(mono, frames, own_rate);
-    const bool several = poly && sound != NoteSound::Voice;
+    const bool several = poly && sound != NoteSound::Voice, plucked = several || sound == NoteSound::Guitar || sound == NoteSound::Bass;
     int low = 38, high = 84; // a guitar's, dropped tunings and its high frets too
-    if (sound == NoteSound::Bass) { low = 26; high = 67; }
-    if (sound == NoteSound::Other) { low = 28; high = 96; }
-    if (several || sound == NoteSound::Guitar || sound == NoteSound::Bass)
-        heard.notes = strummed_notes(x, several ? chords : lines, low, high, status);
+    float lowest_hz = 75, highest_hz = 1400;
+    if (sound == NoteSound::Bass) { low = 26; high = 67; lowest_hz = 28; highest_hz = 420; }
+    if (sound == NoteSound::Other) { low = 28; high = 96; lowest_hz = 60; highest_hz = 2200; }
+    if (sound == NoteSound::Voice) { lowest_hz = 70; highest_hz = 1100; }
+    if (plucked) heard.notes = strummed_notes(x, several ? chords : lines, low, high, status);
+    PitchLine pitch = pitch_line(x, lowest_hz, highest_hz, status);
+    if (!plucked && !stopped(status)) heard.notes = line_notes(pitch);
     if (stopped(status)) { heard.notes.clear(); return heard; }
+    if (several) { // only where one note sounds alone has the sound one pitch
+        std::vector<uint8_t> ringing(pitch.midi.size(), 0);
+        for (const auto& note : heard.notes)
+            if (note.strength >= 1)
+                for (size_t t = note.start / PitchLine::step; t < std::min<size_t>(ringing.size(), note.end / PitchLine::step + 1); ++t) if (ringing[t] < 2) ++ringing[t];
+        for (size_t t = 0; t < ringing.size(); ++t) if (ringing[t] != 1) pitch.midi[t] = std::numeric_limits<float>::quiet_NaN();
+    }
     const double step = own_rate / double(rate), before = double(lead) * hop; // back to the sound's own frames
     auto own = [&](uint32_t at) { return uint32_t(std::clamp(std::lround((at - before) * step), 0L, long(frames))); };
     for (auto& note : heard.notes) { note.start = own(note.start); note.end = own(note.end); }
+    heard.line_step = PitchLine::step * step;
+    static_assert(PitchLine::step == hop, "the silence put before is whole steps of the line");
+    if (pitch.midi.size() > lead) heard.line.assign(pitch.midi.begin() + lead, pitch.midi.end());
     heard.notes.erase(std::remove_if(heard.notes.begin(), heard.notes.end(), [](const HeardNote& note) { return note.end <= note.start; }), heard.notes.end());
     std::sort(heard.notes.begin(), heard.notes.end(), [](const HeardNote& a, const HeardNote& b) { return a.start != b.start ? a.start < b.start : a.key < b.key; });
     progress(status, 1);

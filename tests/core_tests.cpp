@@ -18891,6 +18891,59 @@ static void audio_notes() {
     CHECK(!take.chords());
 }
 
+// A steady tone of eight partials following `key(t)`, faded in over `fade` seconds.
+template <class Key> static void sing(std::vector<float>& out, float rate, double at, double seconds, double fade, Key key) {
+    double phase = 0;
+    for (size_t n = size_t(at * rate), k = 0; n < out.size() && k < size_t(seconds * rate); ++n, ++k) {
+        const double t = k / double(rate), hz = 440 * std::pow(2.0, (double(key(t)) - 69) / 12);
+        phase += 2 * M_PI * hz / rate;
+        double v = 0;
+        for (int h = 1; h <= 8; ++h) v += std::sin(phase * h) / h;
+        out[n] += float(0.15 * v * std::min({1.0, t / fade, (seconds - t) / 0.02}));
+    }
+}
+static void pitch_line_notes() {
+    for (float rate : {44100.0f, 96000.0f}) {
+        std::vector<float> glide(size_t(rate * 1.3f));
+        sing(glide, rate, 0.1, 1.04, 0.02, [](double t) { return 57 + 3 * std::clamp((t - 0.5) / 0.04, 0.0, 1.0); });
+        CHECK(heard_as(hear_notes(glide.data(), uint32_t(glide.size()), rate, NoteSound::Voice, false), {{57, 0.1}, {60, 0.62}}));
+        CHECK(heard_as(hear_notes(glide.data(), uint32_t(glide.size()), rate, NoteSound::Voice, true), {{57, 0.1}, {60, 0.62}})); // a voice is one line
+    }
+    const float rate = 44100;
+    std::vector<float> vibrato(size_t(rate * 1.3f));
+    sing(vibrato, rate, 0.1, 1, 0.02, [](double t) { return 60 + 0.5 * std::sin(2 * M_PI * 5 * t); });
+    CHECK(heard_as(hear_notes(vibrato.data(), uint32_t(vibrato.size()), rate, NoteSound::Voice, false), {{60, 0.1}}));
+    std::vector<float> flute(size_t(rate * 1.7f));
+    for (int n = 0; n < 3; ++n) sing(flute, rate, 0.1 + 0.5 * n, 0.48, 0.06, [&](double) { return 72 + 2 * n; });
+    CHECK(heard_as(hear_notes(flute.data(), uint32_t(flute.size()), rate, NoteSound::Other, false), {{72, 0.1}, {74, 0.6}, {76, 1.1}}));
+    for (int key : {36, 74, 83, 89, 96}) { // a high note's period fits many times over: never an octave down
+        std::vector<float> held(size_t(rate * 0.8f));
+        sing(held, rate, 0.1, 0.6, 0.06, [&](double) { return key; });
+        CHECK(heard_as(hear_notes(held.data(), uint32_t(held.size()), rate, NoteSound::Other, false), {{key, 0.1}}));
+    }
+    // The line under plucked notes: one string's own pitch; nothing while several ring.
+    auto at = [](const HeardNotes& h, double seconds) { return h.line.empty() ? 0.0f : h.line[std::min(h.line.size() - 1, size_t(seconds * h.rate / h.line_step))]; };
+    std::vector<float> one(size_t(rate * 1.1f));
+    pluck(one, rate, {60}, 0, 1);
+    const auto single = hear_notes(one.data(), uint32_t(one.size()), rate, NoteSound::Guitar, false);
+    for (double t = 0.2; t < 0.6; t += 0.05) CHECK(std::fabs(at(single, t) - 60) < 0.1f);
+    std::vector<float> both(size_t(rate * 2.1f));
+    pluck(both, rate, {45, 50}, 0, 1);
+    pluck(both, rate, {59}, 1, 1);
+    const auto mixed = hear_notes(both.data(), uint32_t(both.size()), rate, NoteSound::Guitar, true);
+    CHECK(heard_as(mixed, {{45, 0}, {50, 0}, {59, 1}}));
+    CHECK(std::isnan(at(mixed, 0.2)) && std::fabs(at(mixed, 1.2) - 59) < 0.1f);
+    std::vector<float> nothing(size_t(rate * 2)), hiss(size_t(rate * 2));
+    std::mt19937 random(7);
+    std::normal_distribution<float> normal(0, 0.01f);
+    for (auto& v : hiss) v = normal(random);
+    for (const auto* quiet : {&nothing, &hiss})
+        CHECK(heard_as(hear_notes(quiet->data(), uint32_t(quiet->size()), rate, NoteSound::Voice, false), {}));
+    HearStatus status;
+    status.stop = true;
+    CHECK(hear_notes(flute.data(), uint32_t(flute.size()), rate, NoteSound::Voice, false, &status).notes.empty());
+}
+
 static void* run_tests(void*) {
     tape_timeline_tests();
     halfband_tests();
@@ -19051,6 +19104,7 @@ static void* run_tests(void*) {
     note_fx_host_never_hangs();
     mpc_signatures();
     audio_notes();
+    pitch_line_notes();
     std::puts("core ok");
     return nullptr;
 }
