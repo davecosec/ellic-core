@@ -16603,6 +16603,57 @@ void mixer_strips() {
     CHECK(load_project(save_project(*plain, *bank), *back, *back_bank).empty() && back->input_fx.count() == 0);
 }
 
+// Record to notes: its take is the input after its gain, before Rec Input FX, the input chain and the strip, recorded wet or not.
+void note_take_is_dry() {
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    std::vector<int32_t> in(256), out(256);
+    auto& drive = project->input_fx.slots[0];
+    drive.kind = uint8_t(EffectKind::Drive);
+    for (unsigned q = 0; q < effect_params; ++q) drive.params[q] = effect_info(EffectKind::Drive).params[q].label ? effect_info(EffectKind::Drive).params[q].initial : 0;
+    project->input_wet = true;
+    auto tone = [](unsigned at) { return int32_t(0.25 * std::sin(2 * 3.14159265358979 * 440 * at / dsp::sample_rate()) * 2147483647.0); };
+    auto farthest = [&](unsigned slot) { // of the take from the tone, 6 dB up
+        auto host = std::make_unique<EngineHost>();
+        host->load(*project, *bank);
+        host->send({Command::Type::KnobFx, 0, 0, 0, int16_t(EffectKind::Filter)}); // Knob FX, on the input too
+        host->send({Command::Type::KnobFx, 0, 0, 2, 3});
+        host->send({Command::Type::RecordGain, 0, 0, 0, 6});
+        host->send({Command::Type::RecordArm, uint8_t(InputSource::Rear), 1, uint16_t(slot), -96});
+        for (unsigned n = 0, at = 0; n < 100; ++n) {
+            for (unsigned f = 0; f < 128; ++f, ++at) in[2 * f] = in[2 * f + 1] = tone(at);
+            host->render(out.data(), 128, 1, in.data());
+        }
+        const float gain = std::pow(10.0f, 6 / 20.0f);
+        CHECK(host->recorder().taken() == 12800 && host->recorder().slot() == slot);
+        float far = 0;
+        for (unsigned f = 0; f < 12800; ++f) far = std::max(far, std::fabs(host->recorder().left()[f] - tone(f) / 2147483648.0f * gain));
+        return far;
+    };
+    CHECK(farthest(TakeRecorder::note_slot) < 1e-6f);
+    CHECK(farthest(3) > 0.01f);
+
+    auto recorder = std::make_unique<TakeRecorder>(); // Free, held whole in memory: it ends at 60 s
+    recorder->arm(-96, 0, TakeRecorder::note_slot);
+    std::vector<float> sound(128, 0.1f);
+    unsigned blocks = 0;
+    while (recorder->state() == TakeRecorder::State::Recording && blocks < 40000) { recorder->process(sound.data(), sound.data(), 128); ++blocks; }
+    CHECK(recorder->state() == TakeRecorder::State::Done && recorder->frames() == 60 * 44100);
+
+    // Rec Length Seq: the length of the clip playing on the track it records for, from where that comes round.
+    load_sound(project->tracks[2], EngineKind::Midi, 0);
+    bank->at[2][0].length = 4 * 16 * sixteenth_ticks; bank->at[2][0].free = false;
+    auto host = std::make_unique<EngineHost>();
+    host->load(*project, *bank);
+    host->send({Command::Type::Play});
+    for (unsigned n = 0; n < 4; ++n) host->render(out.data(), 128, 1, nullptr);
+    Command arm {Command::Type::RecordArm, uint8_t(InputSource::Rear), 255, TakeRecorder::note_slot, -96};
+    arm.position = 2;
+    host->send(arm);
+    host->render(out.data(), 128, 1, nullptr);
+    CHECK(host->recorder().state() == TakeRecorder::State::Cued && host->recorder().length() == 4 * 88200);
+}
+
 // The mixer's input chain: heard by Monitor, recorded only wet, at rest while nothing hears it.
 void input_chain_heard() {
     auto project = std::make_unique<Project>();
@@ -19014,6 +19065,7 @@ static void* run_tests(void*) {
     clock_960();
     slice_hit_notes();
     mixer_strips();
+    note_take_is_dry();
     input_chain_heard();
     input_through_track();
     channel_strip_sound();

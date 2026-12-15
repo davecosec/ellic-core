@@ -4749,8 +4749,10 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         }
     }
     const bool monitored = monitor_on.load(std::memory_order_relaxed) && !resampling && !usb_direct_source;
+    const bool notes_taken = take.taking_notes(); // heard before the effects: they hide where a note starts
     auto take_input = [&] {
         select_input(input, usb, frames);
+        if (notes_taken) { std::copy(record_l, record_l + frames, clean_l); std::copy(record_r, record_r + frames, clean_r); }
         auto taking = take.state();
         knob_in.set_bypass(!(knob_rec && knob_heard && (monitored || taking == TakeRecorder::State::Armed
                                                         || taking == TakeRecorder::State::Recording || taking == TakeRecorder::State::Cued)));
@@ -5254,7 +5256,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         for (unsigned f = 0; f < frames; ++f) { level_l = std::max(level_l, std::fabs(master_l[f])); level_r = std::max(level_r, std::fabs(master_r[f])); }
         strip_peaks(master_chain, level_l, level_r, comp.reduction_db());
     }
-    take.process(record_l, record_r, frames);
+    take.process(notes_taken ? clean_l : record_l, notes_taken ? clean_r : record_r, frames);
     audio_in.process(record_l, record_r, frames); // freeze plan F3: an audio track's take, between its bars
     // The meters follow each side sample by sample, as stock's do: up at once, down meter_fall_db a second at the
     // device's rate, silent below -100 dBFS.

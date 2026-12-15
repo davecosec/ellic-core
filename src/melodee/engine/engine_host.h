@@ -1129,6 +1129,7 @@ private:
     void strike_click(bool first, unsigned wait); // a beat's hit, `first` the bar's, after `wait` frames
     float click_fall = 0.9985f; // the blip's fall a frame: 0.9985 a 44.1 kHz frame, the same time at any rate
     float record_l[block] {}, record_r[block] {};
+    float clean_l[block] {}, clean_r[block] {}; // the same before Rec Input FX, its chain and strip, for a take of notes
     float tap_l[block] {}, tap_r[block] {}; // the Track source this block
     float tap_send_l[bus_count][block] {}, tap_send_r[bus_count][block] {}; // a print host: the tapped kit's pad sends
     unsigned tap_sends = 0;

@@ -34,6 +34,9 @@ public:
     static constexpr uint32_t capacity = 60 * uint32_t(dsp::max_rate);      // its buffer: 60 s at the highest rate
     static constexpr uint32_t longest_seconds = 6 * 3600;                   // a take drained to the card (spill())
     static constexpr unsigned columns = 128;
+    // Armed for this slot: a take to be heard as notes (engine/audio_notes.h), kept in memory, at most 60 s. The engine
+    // host reads it before the input's effects.
+    static constexpr unsigned note_slot = 0xfffe;
 
     // `buffer` false: none made (a print host's, never armed); arm() then does nothing.
     explicit TakeRecorder(bool buffer = true)
@@ -118,6 +121,8 @@ public:
         if (kept >= limit || kept >= room) state_.store(State::Done); // its length, or as far as the buffer goes
     }
 
+    // Any thread: a take of notes waits or runs.
+    bool taking_notes() const { const auto s = state_.load(); return slot_.load() == note_slot && s != State::Idle && s != State::Done; }
     // Any thread. frames() and length() in 44.1 kHz frames; taken() the take's own (device) frames, at take_rate().
     State state() const { return state_.load(); }
     uint32_t taken() const { return frames_.load(std::memory_order_acquire); }
