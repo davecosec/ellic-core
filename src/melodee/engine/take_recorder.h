@@ -64,6 +64,7 @@ public:
         slot_.store(slot);
         frames_.store(0);
         start_at = 0;
+        from_loop_.store(false, std::memory_order_relaxed);
         for (auto& c : peaks) c.store(0, std::memory_order_relaxed);
         limit_.store(std::min(limit, most)); // what the pages show: a free take's first 60 s, then the last 60 s of it
         state_.store(cued ? State::Cued : threshold <= 0 ? State::Recording : State::Armed);
@@ -77,7 +78,7 @@ public:
     }
     void start_now() { auto s = state_.load(); if (s == State::Armed || s == State::Cued) state_.store(State::Recording); }
     // The pattern came round `offset` frames into this block: a cued take starts there.
-    void go(unsigned offset) { if (state_.load() == State::Cued) { start_at = offset; state_.store(State::Recording); } }
+    void go(unsigned offset) { if (state_.load() == State::Cued) { start_at = offset; from_loop_.store(true, std::memory_order_relaxed); state_.store(State::Recording); } }
     void stop() {
         auto s = state_.load();
         if (s == State::Armed || s == State::Cued) state_.store(State::Idle);
@@ -134,6 +135,7 @@ public:
     float level_right() const { return level_r_.load(std::memory_order_relaxed); }
     uint8_t peak(unsigned column) const { return peaks[column % columns].load(std::memory_order_relaxed); }
     unsigned slot() const { return slot_.load(); }
+    bool from_loop() const { return from_loop_.load(std::memory_order_relaxed); } // it started where the pattern came round, not by hand or at a level
 
     // Service thread, while Done: taken() frames at take_rate() (all in the buffer, from its start, when not drained).
     const float* left() const { return left_.get(); }
@@ -158,7 +160,7 @@ private:
     bool heard = false;
     unsigned start_at = 0;
     uint32_t limit = max_frames, most = max_frames;
-    std::atomic<bool> spilling_ {false};
+    std::atomic<bool> spilling_ {false}, from_loop_ {false};
     std::atomic<uint32_t> drained_ {0};
     std::atomic<State> state_ {State::Idle};
     std::atomic<uint32_t> frames_ {0}, limit_ {max_frames};

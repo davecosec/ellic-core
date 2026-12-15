@@ -267,11 +267,31 @@ void explain(const Bins& bins, const float* after, const float* before, const st
 bool stopped(const HearStatus* status) { return status && status->stop.load(std::memory_order_relaxed); }
 void progress(HearStatus* status, float done) { if (status) status->done.store(done, std::memory_order_relaxed); }
 
-std::vector<AudioNote> strummed_notes(const std::vector<float>& x, const Tuning& tune, int low, int high, HearStatus* status) {
+// Mains hum and hiss: quiet, and as loud at any moment as at another. A note played softly falls away or stops.
+struct Ground {
+    bool all = false;   // nothing but it
+    bool first = false; // the sound begins in it: its first moments are no strum
+};
+Ground ground(const std::vector<float>& x) {
+    constexpr float quiet = -30;                  // dB; a level louder than this is played
+    constexpr size_t window = size_t(rate * 0.1f); // five periods of 50 Hz
+    std::vector<float> level;
+    for (size_t at = size_t(lead) * hop; at + window <= x.size(); at += window) {
+        double sum = 0;
+        for (size_t n = at; n < at + window; ++n) sum += double(x[n]) * x[n];
+        level.push_back(float(10 * std::log10(sum / window + 1e-12)));
+    }
+    if (level.size() < 2) return {};
+    const auto [least, most] = std::minmax_element(level.begin(), level.end());
+    return {*most < quiet && *most - *least < 6, level.front() < quiet && level.front() - *least < 3};
+}
+
+std::vector<AudioNote> strummed_notes(const std::vector<float>& x, const Tuning& tune, int low, int high, bool humming, HearStatus* status) {
     std::vector<AudioNote> out;
     const unsigned hops = unsigned(x.size() / hop);
     if (hops < 4) return out;
-    const std::vector<Strum> strums = find_strums(x, hops, tune.jump);
+    std::vector<Strum> strums = find_strums(x, hops, tune.jump);
+    if (humming) strums.erase(std::remove_if(strums.begin(), strums.end(), [](const Strum& s) { return s.at <= lead + 3; }), strums.end());
     if (strums.empty() || stopped(status)) return out;
     progress(status, 0.15f);
     Bins bins(low, high);
@@ -423,7 +443,8 @@ std::vector<AudioNote> strummed_notes(const std::vector<float>& x, const Tuning&
 
 // A string bent away from its key no longer rings there, so its note was ended as the bend began: it goes on for as long
 // as the pitch moves on from there without a jump, up to the next note. Faint notes found along the bend are the bend.
-void follow_bends(std::vector<AudioNote>& notes, const std::vector<float>& line) {
+// In Mono a string still ringing from before is no matter: the line is the last one struck.
+void follow_bends(std::vector<AudioNote>& notes, const std::vector<float>& line, bool several) {
     constexpr uint32_t step = PitchLine::step;
     constexpr float jump = 1.2f, bent = 0.4f; // semitones: a value on, and away from the key
     constexpr int held = 5;                   // values that far away: 60 ms, else the end of a note that wavers
@@ -435,7 +456,7 @@ void follow_bends(std::vector<AudioNote>& notes, const std::vector<float>& line)
         for (const auto& other : notes) {
             if (&other == &note || other.strength < 1) continue;
             if (other.start > note.start) limit = std::min(limit, other.start);
-            if (other.start <= note.end && other.end > note.end) alone = false;
+            if (several && other.start <= note.end && other.end > note.end) alone = false;
         }
         if (!alone) continue;
         size_t t = note.end / step, good = t;
@@ -475,11 +496,13 @@ HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSo
     if (sound == NoteSound::Bass) { low = 26; high = 67; lowest_hz = 28; highest_hz = 420; }
     if (sound == NoteSound::Other) { low = 28; high = 96; lowest_hz = 60; highest_hz = 2200; }
     if (sound == NoteSound::Voice) { lowest_hz = 70; highest_hz = 1100; }
-    if (plucked) heard.notes = strummed_notes(x, several ? chords : lines, low, high, status);
+    const Ground under = ground(x);
+    if (under.all) { progress(status, 1); return heard; }
+    if (plucked) heard.notes = strummed_notes(x, several ? chords : lines, low, high, under.first, status);
     PitchLine pitch = pitch_line(x, lowest_hz, highest_hz, status);
     if (!plucked && !stopped(status)) heard.notes = line_notes(pitch);
     if (stopped(status)) { heard.notes.clear(); return heard; }
-    if (plucked) follow_bends(heard.notes, pitch.midi);
+    if (plucked) follow_bends(heard.notes, pitch.midi, several);
     if (several) { // only where one note sounds alone has the sound one pitch
         std::vector<uint8_t> ringing(pitch.midi.size(), 0);
         for (const auto& note : heard.notes)

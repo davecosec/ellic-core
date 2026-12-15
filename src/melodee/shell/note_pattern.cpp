@@ -95,7 +95,6 @@ void lay_bend(const std::vector<Moved>& moved, const std::vector<AudioNote>& not
     uint32_t end = notes[n].end;
     for (const auto& other : notes) if (other.start > start) end = std::min(end, other.start);
     auto point = [&](uint32_t at, int value) {
-        if (at >= length) return;
         MotionPoint m;
         m.tick = at; m.param = uint8_t(lay.bend_lane); m.value = int16_t(value);
         points.push_back(m);
@@ -104,6 +103,7 @@ void lay_bend(const std::vector<Moved>& moved, const std::vector<AudioNote>& not
     uint32_t last = start;
     bool any = false;
     for (const auto& m : moved) {
+        if (tick(m.frame) >= length) break; // past the clip's end
         if (any && m.frame < last + apart) continue;
         const float by = std::fabs(m.by) < 0.08f ? 0 : m.by; // steady: a hand is never quite still
         const int value = std::clamp(lay.bend_centre + int(std::lround(by / float(std::max(lay.semitones, 1u)) * 64)), lay.bend_low, lay.bend_high);
@@ -117,7 +117,10 @@ void lay_bend(const std::vector<Moved>& moved, const std::vector<AudioNote>& not
 
 bool lay_notes(const HeardNotes& heard, const NoteTake& take, const NoteLay& lay, Pattern& out, NoteRest* rest) {
     const float bar = sensitivity_bar(take.sensitivity);
-    const auto notes = kept_notes(heard, bar);
+    auto notes = kept_notes(heard, bar);
+    if (!take.chords()) // one at a time: a string left ringing ends where the next is struck
+        for (size_t n = 0; n + 1 < notes.size(); ++n)
+            if (notes[n + 1].start > notes[n].start) notes[n].end = std::min(notes[n].end, notes[n + 1].start);
     if (notes.empty() || !lay.bar_ticks) return false;
     const uint32_t origin = lay.from_first ? notes.front().start : 0;
     auto tick = [&](uint32_t frame) { return uint32_t(std::lround((frame - origin) * lay.ticks_per_frame)); };
