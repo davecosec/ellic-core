@@ -155,8 +155,8 @@ PitchLine pitch_line(const std::vector<float>& x, float lowest_hz, float highest
     return out;
 }
 
-std::vector<HeardNote> line_notes(const PitchLine& line) {
-    std::vector<HeardNote> out;
+std::vector<AudioNote> line_notes(const PitchLine& line) {
+    std::vector<AudioNote> out;
     const long steps = long(line.midi.size());
     if (!steps) return out;
     std::vector<float> rise(size_t(steps), 0.0f), attack(size_t(steps), 0.0f);
@@ -232,7 +232,7 @@ std::vector<HeardNote> line_notes(const PitchLine& line) {
         }
         if (double(end - t) * PitchLine::step / rate >= least_seconds && !pitches_held.empty()) {
             std::nth_element(pitches_held.begin(), pitches_held.begin() + long(pitches_held.size() / 2), pitches_held.end());
-            HeardNote note;
+            AudioNote note;
             note.start = early_by(t); note.end = early_by(end);
             note.key = uint8_t(std::clamp(std::lround(pitches_held[pitches_held.size() / 2]), 0L, 127L));
             note.strength = float(std::clamp(std::exp2((level - loudest + sure_db) / 15), 0.25, 4.0));

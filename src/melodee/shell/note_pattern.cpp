@@ -9,12 +9,12 @@ namespace melodee {
 float sensitivity_bar(unsigned sensitivity) { return std::exp2((50.0f - float(std::min(sensitivity, 100u))) / 50.0f); }
 
 // The notes over the bar. One left out that struck a key still ringing gives its time to the note it struck.
-static std::vector<HeardNote> kept_notes(const HeardNotes& heard, float bar) {
+static std::vector<AudioNote> kept_notes(const HeardNotes& heard, float bar) {
     const uint32_t close = uint32_t(heard.rate * 0.03f);
-    std::vector<HeardNote> out;
+    std::vector<AudioNote> out;
     for (const auto& note : heard.notes) {
         if (note.strength >= bar) { out.push_back(note); continue; }
-        const auto last = std::find_if(out.rbegin(), out.rend(), [&](const HeardNote& n) { return n.key == note.key; });
+        const auto last = std::find_if(out.rbegin(), out.rend(), [&](const AudioNote& n) { return n.key == note.key; });
         if (last != out.rend() && note.start <= last->end + close) last->end = std::max(last->end, note.end);
     }
     return out;

@@ -18902,7 +18902,7 @@ static void audio_notes() {
         CHECK(heard_as(two, {{40, 0}, {45, 0}, {50, 0}, {55, 0}, {43, 1}, {50, 1}, {59, 1}}));
         CHECK(two.rate == rate && two.frames == chords.size());
         for (const auto& n : two.notes) CHECK(n.start < n.end && n.end <= two.frames && n.strength >= 0.5f);
-        CHECK(std::is_sorted(two.notes.begin(), two.notes.end(), [](const HeardNote& a, const HeardNote& b) { return a.start != b.start ? a.start < b.start : a.key < b.key; }));
+        CHECK(std::is_sorted(two.notes.begin(), two.notes.end(), [](const AudioNote& a, const AudioNote& b) { return a.start != b.start ? a.start < b.start : a.key < b.key; }));
         std::vector<float> again(size_t(rate * 1.2f)); // the same chord struck twice
         pluck(again, rate, {40, 45, 50, 55}, 0, 1);
         pluck(again, rate, {40, 45, 50, 55}, 0.5, 0.7);
@@ -18914,7 +18914,7 @@ static void audio_notes() {
     pluck(octave, rate, {40, 47, 55, 59}, 0, 1);
     const auto hidden = hear_notes(octave.data(), uint32_t(octave.size()), rate, NoteSound::Guitar, true);
     CHECK(heard_as(hidden, {{40, 0}, {47, 0}, {55, 0}}));
-    CHECK(std::any_of(hidden.notes.begin(), hidden.notes.end(), [](const HeardNote& n) { return n.key == 59 && n.strength >= 0.5f; }));
+    CHECK(std::any_of(hidden.notes.begin(), hidden.notes.end(), [](const AudioNote& n) { return n.key == 59 && n.strength >= 0.5f; }));
     std::vector<float> soft(size_t(rate * 1.2f));
     pluck(soft, rate, {52}, 0, 0.5);
     pluck(soft, rate, {57}, 0.5, 0.5, 0.05f); // 12 dB under the first
@@ -18997,8 +18997,8 @@ static void pitch_line_notes() {
 }
 
 static void notes_to_pattern() {
-    auto heard = [](std::initializer_list<HeardNote> notes) { HeardNotes h; h.notes = notes; h.frames = 44100 * 4; h.rate = 44100; return h; };
-    auto note = [](double start, double end, int key = 60, float strength = 2) { return HeardNote {uint32_t(std::lround(start * 44100)), uint32_t(std::lround(end * 44100)), uint8_t(key), 100, strength}; };
+    auto heard = [](std::initializer_list<AudioNote> notes) { HeardNotes h; h.notes = notes; h.frames = 44100 * 4; h.rate = 44100; return h; };
+    auto note = [](double start, double end, int key = 60, float strength = 2) { return AudioNote {uint32_t(std::lround(start * 44100)), uint32_t(std::lround(end * 44100)), uint8_t(key), 100, strength}; };
     auto ticks = [](const Pattern& p) { std::vector<uint32_t> out; for (const auto& e : p.events) out.push_back(e.tick); return out; };
     CHECK(sensitivity_bar(0) == 2 && sensitivity_bar(50) == 1 && sensitivity_bar(100) == 0.5f);
     NoteTake take;

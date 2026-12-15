@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/model/note_take.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -66,6 +67,7 @@ struct InputConfig {
     uint8_t track = 0;      // Track: which track (0..15)
     bool post = true;       // Track: after its chain, level and pan (else the engine alone)
     int8_t before_mic = -1; // Monitor as it was before the mic turned it off; -1 when the mic did not
+    NoteTake notes;         // a take on a plug-in, keygroup or MIDI track: how it becomes notes
     static constexpr int threshold_min = -96;
     bool at_once() const { return threshold <= threshold_min; }
     // Whether the source is heard now: Auto only while the Record page is in view; the mix never (it is heard already).
@@ -95,6 +97,7 @@ struct InputConfig {
         length = uint8_t(std::min<unsigned>(length, rec_lengths - 1));
         gain = int8_t(std::clamp<int>(gain, -12, 24));
         track = uint8_t(track % 16);
+        notes.clamp();
     }
 };
 

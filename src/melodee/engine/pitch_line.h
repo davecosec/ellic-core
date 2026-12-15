@@ -14,6 +14,6 @@ struct PitchLine {
     float lowest_hz = 0, highest_hz = 0;
 };
 PitchLine pitch_line(const std::vector<float>& at_22050, float lowest_hz, float highest_hz, HearStatus* status = nullptr);
-std::vector<HeardNote> line_notes(const PitchLine& line);
+std::vector<AudioNote> line_notes(const PitchLine& line);
 
 } // namespace melodee

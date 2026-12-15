@@ -267,8 +267,8 @@ void explain(const Bins& bins, const float* after, const float* before, const st
 bool stopped(const HearStatus* status) { return status && status->stop.load(std::memory_order_relaxed); }
 void progress(HearStatus* status, float done) { if (status) status->done.store(done, std::memory_order_relaxed); }
 
-std::vector<HeardNote> strummed_notes(const std::vector<float>& x, const Tuning& tune, int low, int high, HearStatus* status) {
-    std::vector<HeardNote> out;
+std::vector<AudioNote> strummed_notes(const std::vector<float>& x, const Tuning& tune, int low, int high, HearStatus* status) {
+    std::vector<AudioNote> out;
     const unsigned hops = unsigned(x.size() / hop);
     if (hops < 4) return out;
     const std::vector<Strum> strums = find_strums(x, hops, tune.jump);
@@ -413,7 +413,7 @@ std::vector<HeardNote> strummed_notes(const std::vector<float>& x, const Tuning&
             for (unsigned a = t + 3; a < std::min(t + 9, hops); ++a) peak = std::max(peak, ringing(a, k));
             unsigned end = std::min(t + 6, stop);
             while (end < stop && ringing(end, k) > falls * peak) ++end;
-            HeardNote note;
+            AudioNote note;
             note.start = t * hop; note.end = end * hop; note.key = uint8_t(low + int(k)); note.strength = score;
             note.velocity = uint8_t(std::clamp(127 + 1.5f * (level[i] - loudest), 20.0f, 127.0f));
             out.push_back(note);
@@ -451,8 +451,8 @@ HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSo
     heard.line_step = PitchLine::step * step;
     static_assert(PitchLine::step == hop, "the silence put before is whole steps of the line");
     if (pitch.midi.size() > lead) heard.line.assign(pitch.midi.begin() + lead, pitch.midi.end());
-    heard.notes.erase(std::remove_if(heard.notes.begin(), heard.notes.end(), [](const HeardNote& note) { return note.end <= note.start; }), heard.notes.end());
-    std::sort(heard.notes.begin(), heard.notes.end(), [](const HeardNote& a, const HeardNote& b) { return a.start != b.start ? a.start < b.start : a.key < b.key; });
+    heard.notes.erase(std::remove_if(heard.notes.begin(), heard.notes.end(), [](const AudioNote& note) { return note.end <= note.start; }), heard.notes.end());
+    std::sort(heard.notes.begin(), heard.notes.end(), [](const AudioNote& a, const AudioNote& b) { return a.start != b.start ? a.start < b.start : a.key < b.key; });
     progress(status, 1);
     return heard;
 }
