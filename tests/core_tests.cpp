@@ -19022,6 +19022,7 @@ static void hum_is_no_note() {
             return x;
         };
         const auto alone = hum(rate > 50000 ? 2 : 4);
+        CHECK(only_hum(alone.data(), uint32_t(alone.size()), rate));
         for (NoteSound sound : {NoteSound::Voice, NoteSound::Guitar, NoteSound::Bass, NoteSound::Other}) for (bool poly : {false, true})
             CHECK(hear_notes(alone.data(), uint32_t(alone.size()), rate, sound, poly).notes.empty());
         if (rate > 50000 || level > 0.005f) continue;
@@ -19029,6 +19030,7 @@ static void hum_is_no_note() {
             auto played = hum(3);
             pluck(played, rate, {45}, 1.2, 0.8);
             pluck(played, rate, {52}, 2, 0.8);
+            CHECK(!only_hum(played.data(), uint32_t(played.size()), rate));
             CHECK(heard_as(hear_notes(played.data(), uint32_t(played.size()), rate, sound, poly), {{45, 1.2}, {52, 2}}));
         }
     }

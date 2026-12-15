@@ -547,6 +547,10 @@ HeardNotes hear(const float* mono, uint32_t frames, float own_rate, NoteSound so
 
 } // namespace
 
+bool only_hum(const float* mono, uint32_t frames, float own_rate) {
+    return !mono || !frames || own_rate <= 0 || ground(to_rate(mono, frames, own_rate)).all;
+}
+
 HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSound sound, bool poly, HearStatus* status) {
     return hear(mono, frames, own_rate, sound, poly, nullptr, status);
 }

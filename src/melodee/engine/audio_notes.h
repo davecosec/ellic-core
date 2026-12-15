@@ -28,6 +28,8 @@ struct HearStatus {
     std::atomic<float> done {0};
 };
 HeardNotes hear_notes(const float* mono, uint32_t frames, float rate, NoteSound sound, bool poly, HearStatus* status = nullptr);
+// Nothing but mains hum, hiss or silence: hear_notes() finds nothing in it, and so says this much sooner.
+bool only_hum(const float* mono, uint32_t frames, float rate);
 
 // The same from starts found by something else (engine/note_sections.h): a plucked or struck sound's, in any order. Each
 // gets its end, its velocity and its bend here; none is added. In Mono the surest of those that begin together.
