@@ -26,6 +26,7 @@
 #include "melodee/engine/sample_data.h"
 #include "melodee/engine/onsets.h"
 #include "melodee/engine/root_find.h"
+#include "melodee/engine/audio_notes.h"
 #include "melodee/engine/sampler.h"
 #include "melodee/engine/sfz.h"
 #include "melodee/engine/keygroup.h"
@@ -18811,6 +18812,85 @@ void mpc_signatures() {
     CHECK(p->signature == Project {}.signature);
 }
 
+// Record to notes: plucked strings made here, eight partials at 1/h dying away, added to `out` at `at` seconds.
+static void pluck(std::vector<float>& out, float rate, std::initializer_list<int> keys, double at, double seconds, float level = 0.2f) {
+    const size_t from = size_t(at * rate), to = std::min(out.size(), from + size_t(seconds * rate));
+    for (int key : keys) {
+        const double hz = 440 * std::pow(2.0, (key - 69) / 12.0);
+        for (int h = 1; h <= 8 && hz * h < rate * 0.45; ++h)
+            for (size_t n = from; n < to; ++n) {
+                const double t = double(n - from) / rate;
+                out[n] += float(level / h * std::exp(-4 * t) * std::min(1.0, t * 500) * std::min(1.0, double(to - n) / (0.005 * rate)) * std::sin(2 * M_PI * hz * h * t));
+            }
+    }
+}
+static std::vector<std::pair<int, double>> sure_notes(const HeardNotes& heard) { // key and start (s) of those at strength 1 or more
+    std::vector<std::pair<int, double>> out;
+    for (const auto& n : heard.notes) if (n.strength >= 1) out.push_back({int(n.key), n.start / double(heard.rate)});
+    return out;
+}
+static bool heard_as(const HeardNotes& heard, const std::vector<std::pair<int, double>>& want, double within = 0.05) {
+    auto got = sure_notes(heard);
+    bool ok = got.size() == want.size();
+    for (const auto& w : want)
+        ok = ok && std::any_of(got.begin(), got.end(), [&](const auto& g) { return g.first == w.first && std::fabs(g.second - w.second) <= within; });
+    if (!ok) { std::printf("heard:"); for (const auto& g : got) std::printf(" %d@%.3f", g.first, g.second); std::printf("\n"); }
+    return ok;
+}
+static void audio_notes() {
+    for (float rate : {44100.0f, 48000.0f, 96000.0f}) {
+        std::vector<float> line(size_t(rate * 2.2f));
+        const int keys[] {40, 45, 52, 64};
+        for (int n = 0; n < 4; ++n) pluck(line, rate, {keys[n]}, n * 0.5, 0.5);
+        CHECK(heard_as(hear_notes(line.data(), uint32_t(line.size()), rate, NoteSound::Guitar, false), {{40, 0}, {45, 0.5}, {52, 1}, {64, 1.5}}));
+        std::vector<float> chords(size_t(rate * 2.2f));
+        pluck(chords, rate, {40, 45, 50, 55}, 0, 1);
+        pluck(chords, rate, {43, 50, 59}, 1, 1);
+        const auto two = hear_notes(chords.data(), uint32_t(chords.size()), rate, NoteSound::Guitar, true);
+        CHECK(heard_as(two, {{40, 0}, {45, 0}, {50, 0}, {55, 0}, {43, 1}, {50, 1}, {59, 1}}));
+        CHECK(two.rate == rate && two.frames == chords.size());
+        for (const auto& n : two.notes) CHECK(n.start < n.end && n.end <= two.frames && n.strength >= 0.5f);
+        CHECK(std::is_sorted(two.notes.begin(), two.notes.end(), [](const HeardNote& a, const HeardNote& b) { return a.start != b.start ? a.start < b.start : a.key < b.key; }));
+        std::vector<float> again(size_t(rate * 1.2f)); // the same chord struck twice
+        pluck(again, rate, {40, 45, 50, 55}, 0, 1);
+        pluck(again, rate, {40, 45, 50, 55}, 0.5, 0.7);
+        CHECK(heard_as(hear_notes(again.data(), uint32_t(again.size()), rate, NoteSound::Guitar, true),
+                       {{40, 0}, {45, 0}, {50, 0}, {55, 0}, {40, 0.5}, {45, 0.5}, {50, 0.5}, {55, 0.5}}));
+    }
+    const float rate = 44100;
+    std::vector<float> octave(size_t(rate * 1.2f)); // 59's partials are all but hidden in 47's and 40's: a faint note, left to SENSITIVITY
+    pluck(octave, rate, {40, 47, 55, 59}, 0, 1);
+    const auto hidden = hear_notes(octave.data(), uint32_t(octave.size()), rate, NoteSound::Guitar, true);
+    CHECK(heard_as(hidden, {{40, 0}, {47, 0}, {55, 0}}));
+    CHECK(std::any_of(hidden.notes.begin(), hidden.notes.end(), [](const HeardNote& n) { return n.key == 59 && n.strength >= 0.5f; }));
+    std::vector<float> soft(size_t(rate * 1.2f));
+    pluck(soft, rate, {52}, 0, 0.5);
+    pluck(soft, rate, {57}, 0.5, 0.5, 0.05f); // 12 dB under the first
+    const auto levels = hear_notes(soft.data(), uint32_t(soft.size()), rate, NoteSound::Guitar, false);
+    int loud = 0, quiet = 0;
+    for (const auto& n : levels.notes) { if (n.key == 52 && n.strength >= 1) loud = n.velocity; if (n.key == 57 && n.strength >= 1) quiet = n.velocity; }
+    CHECK(loud == 127 && quiet > 90 && quiet < 120);
+    std::vector<float> nothing(size_t(rate * 2)), hiss(size_t(rate * 2));
+    std::mt19937 random(7);
+    std::normal_distribution<float> normal(0, 0.01f);
+    for (auto& v : hiss) v = normal(random);
+    for (bool poly : {false, true}) {
+        CHECK(sure_notes(hear_notes(nothing.data(), uint32_t(nothing.size()), rate, NoteSound::Guitar, poly)).empty());
+        CHECK(heard_as(hear_notes(hiss.data(), uint32_t(hiss.size()), rate, NoteSound::Guitar, poly), {}));
+        CHECK(hear_notes(nullptr, 0, rate, NoteSound::Guitar, poly).notes.empty());
+    }
+    HearStatus status;
+    status.stop = true;
+    CHECK(hear_notes(soft.data(), uint32_t(soft.size()), rate, NoteSound::Guitar, true, &status).notes.empty());
+    NoteTake take;
+    CHECK(take.sound == NoteSound::Guitar && !take.poly && take.bends == NoteBends::Off && note_ranges[take.range] == 2 && take.sensitivity == 50);
+    take.sound = NoteSound(9); take.bends = NoteBends(9); take.range = 9; take.sensitivity = 200;
+    take.clamp();
+    CHECK(take.sound == NoteSound::Other && take.bends == NoteBends::Bend && take.range == 3 && take.sensitivity == 100);
+    take.sound = NoteSound::Voice; take.poly = true;
+    CHECK(!take.chords());
+}
+
 static void* run_tests(void*) {
     tape_timeline_tests();
     halfband_tests();
@@ -18970,6 +19050,7 @@ static void* run_tests(void*) {
     note_fx_midi_track();
     note_fx_host_never_hangs();
     mpc_signatures();
+    audio_notes();
     std::puts("core ok");
     return nullptr;
 }
