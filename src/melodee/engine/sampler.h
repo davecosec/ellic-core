@@ -272,6 +272,20 @@ private:
         uint8_t xfade_kind = 0;
         bool turned = false;
         uint32_t xfade = 0, total = 0;
+        // 4, a Quantum loop (PadSound::tail): its fade made up from the loop point on, `raise` octaves of level a
+        // frame, and its last `xfade` frames turned into those before the loop point, by equal power or straight.
+        // `region` is the pad's End, which the tail's own end stands in for.
+        double raise = 0;
+        // Ping-pong (PadSound::pong): a loop twice as long, whose second half is the first read back. `end` is where
+        // that one ends, `turn` the last frame before it goes back; places past `turn` are read from fold(). `way_back`:
+        // the way its stream reads; `pinned`: its whole loop is held, so it needs no stream.
+        bool pong = false, way_back = false, pinned = false;
+        uint32_t turn = 0;
+        template <class T> T fold(T at) const { return pong && at > T(turn) ? T(2 * T(turn) - at) : at; }
+        bool downward(double at) const { return reverse != (pong && at > double(turn)); }
+        uint32_t file_end() const { return pong ? turn + 1 : end; }
+        bool equal = false;
+        uint32_t region = 0;
         // A one shot's region edges inside the file (a chop's slices, a trimmed
         // pad): faded over edge_frames (Slice fade) so a cut mid-wave does not click.
         bool edge_in = false, edge_out = false;
@@ -364,6 +378,7 @@ private:
     void end_stream(Voice& v);
     void share_streams(); // a block's start: waiting voices take free streams, released ones give theirs
     void stream_from(Voice& v);   // a long sample's voice moved: its stream again from there
+    void turn_stream(Voice& v, double at); // a ping-pong loop's turned round
     void follow_stream(Voice& v); // and after its block: where it reads, or round its loop
     void came_round(Voice& v);          // a zone's loop went back to its start
     bool admit(Voice& v, unsigned frames); // whether its next frames are safe to read

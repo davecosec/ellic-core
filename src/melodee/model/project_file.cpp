@@ -221,6 +221,39 @@ void read_note(Reader& r, PadSound* pads, unsigned count) {
     pads[n].note.cents = root < 0 ? cents_unread : int8_t(std::clamp(cents, -50, 50));
 }
 
+// A pad whose loop is ping-pong (PPNG, BPNG): its number.
+bool keeps_pong(const PadSound& pad) { return pad.used() && pad.loop && pad.pong; }
+
+// A pad on Quantum (PQNT, BQNT): pad, whether its tail was found, and the loop: its start and end (44.1 kHz frames and
+// 65536ths), the crossfade, the fade made up, the crossfade's kind. The region is the pad's.
+bool keeps_quantum(const PadSound& pad) { return pad.used() && pad.loop && pad.quantum; }
+void write_quantum(Writer& w, unsigned n, const PadSound& pad) {
+    const bool known = pad.tail_known();
+    w.u8(n); w.u8(known ? unsigned(pad.tail.is) : 0);
+    for (double at : {pad.tail.start, pad.tail.end}) {
+        const uint64_t fixed = known ? uint64_t(std::llround(std::max(0.0, at) * 65536.0)) : 0;
+        w.u32(uint32_t(fixed >> 16)); w.u16(unsigned(fixed & 0xffff));
+    }
+    w.u16(pad.tail.fade); w.i16(pad.tail.gain); w.u8(pad.tail.equal);
+}
+void read_quantum(Reader& r, PadSound* pads, unsigned count) {
+    const unsigned n = r.u8(), is = r.u8();
+    double at[2];
+    for (double& one : at) { const uint32_t whole = r.u32(); one = whole + r.u16() / 65536.0; }
+    const unsigned fade = r.u16();
+    const int gain = r.i16();
+    const bool equal = r.u8() != 0;
+    if (!r.ok || n >= count) return;
+    auto& pad = pads[n];
+    pad.quantum = true;
+    pad.tail = {};
+    if (is > unsigned(QuantumLoop::Is::None) || (is == unsigned(QuantumLoop::Is::Found) && !(at[1] > at[0]))) return; // found again
+    pad.tail.is = QuantumLoop::Is(is);
+    pad.tail.start = at[0]; pad.tail.end = at[1];
+    pad.tail.from = pad.start; pad.tail.to = pad.end; pad.tail.sample = pad.sample;
+    pad.tail.fade = uint16_t(fade); pad.tail.gain = int16_t(std::clamp(gain, 0, 7000)); pad.tail.equal = equal;
+}
+
 // A kit pad's layers (roadmap P3), in LAYR: how a hit picks, layer 1's
 // velocities, then layers 2-4, or up to the last one set past them (2-8), as
 // they are set. Builds of four layers read the first four; older ones skip the section
@@ -719,6 +752,26 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         at = w.begin("PXFD");
         w.u8(t); w.u8(used);
         for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && tr.pads[n].loop_xfade) { w.u8(n); w.u8(tr.pads[n].loop_xfade); }
+        w.end(at);
+    }
+    for (unsigned t = 0; t < track_count; ++t) { // kit pads whose loop is ping-pong
+        const auto& tr = project.tracks[t];
+        unsigned used = 0;
+        for (const auto& pad : tr.pads) used += keeps_pong(pad);
+        if (!used) continue;
+        at = w.begin("PPNG");
+        w.u8(t); w.u8(used);
+        for (unsigned n = 0; n < sampler_pads; ++n) if (keeps_pong(tr.pads[n])) w.u8(n);
+        w.end(at);
+    }
+    for (unsigned t = 0; t < track_count; ++t) { // kit pads whose tail is held (Quantum)
+        const auto& tr = project.tracks[t];
+        unsigned used = 0;
+        for (const auto& pad : tr.pads) used += keeps_quantum(pad);
+        if (!used) continue;
+        at = w.begin("PQNT");
+        w.u8(t); w.u8(used);
+        for (unsigned n = 0; n < sampler_pads; ++n) if (keeps_quantum(tr.pads[n])) write_quantum(w, n, tr.pads[n]);
         w.end(at);
     }
     for (unsigned t = 0; t < track_count; ++t) { // kit pads in a colour of their own (Stage's COLOUR, an MPC kit's): pad, 0xRRGGBB
@@ -1491,6 +1544,17 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 unsigned n = r.u8(), ms = r.u8();
                 project->tracks[t].pads[n % sampler_pads].loop_xfade = uint8_t(std::min(ms, max_loop_xfade));
             }
+        } else if (name == "PPNG") { // ping-pong loops; without it they are plain ones
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            unsigned used = r.u8();
+            for (unsigned k = 0; k < used && r.ok; ++k)
+                if (const unsigned n = r.u8(); r.ok && n < sampler_pads) project->tracks[t].pads[n].pong = true;
+        } else if (name == "PQNT") { // pads on Quantum; without it their loop is a plain one
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            unsigned used = r.u8();
+            for (unsigned k = 0; k < used && r.ok; ++k) read_quantum(r, project->tracks[t].pads.data(), sampler_pads);
         } else if (name == "PCOL") { // kit pads' own colours; without it every pad lights in its track's
             unsigned t = r.u8();
             if (t >= track_count) continue;
@@ -2407,6 +2471,22 @@ void write_bank_parts(Writer& w, const BankFile& bank) {
         for (unsigned k = 0; k < bank_pads; ++k) if (bank.pads[k].used() && bank.pads[k].loop_xfade) { w.u8(k); w.u8(bank.pads[k].loop_xfade); }
         w.end(at);
     }
+    unsigned pong = 0; // as PPNG
+    for (const auto& pad : bank.pads) pong += keeps_pong(pad);
+    if (pong) {
+        at = w.begin("BPNG");
+        w.u8(pong);
+        for (unsigned k = 0; k < bank_pads; ++k) if (keeps_pong(bank.pads[k])) w.u8(k);
+        w.end(at);
+    }
+    unsigned quantum = 0; // as PQNT
+    for (const auto& pad : bank.pads) quantum += keeps_quantum(pad);
+    if (quantum) {
+        at = w.begin("BQNT");
+        w.u8(quantum);
+        for (unsigned k = 0; k < bank_pads; ++k) if (keeps_quantum(bank.pads[k])) write_quantum(w, k, bank.pads[k]);
+        w.end(at);
+    }
     unsigned coloured = 0; // the pads' own colours, as PCOL: pad, 0xRRGGBB
     for (const auto& pad : bank.pads) coloured += pad.used() && pad.colour;
     if (coloured) {
@@ -2526,6 +2606,13 @@ bool read_bank_part(const std::string& name, Reader& r, BankFile& bank) {
     } else if (name == "BXFD") {
         unsigned faded = r.u8();
         for (unsigned k = 0; k < faded && r.ok; ++k) { unsigned n = r.u8(), ms = r.u8(); bank.pads[n % bank_pads].loop_xfade = uint8_t(std::min(ms, max_loop_xfade)); }
+    } else if (name == "BPNG") {
+        unsigned used = r.u8();
+        for (unsigned k = 0; k < used && r.ok; ++k)
+            if (const unsigned n = r.u8(); r.ok && n < bank_pads) bank.pads[n].pong = true;
+    } else if (name == "BQNT") {
+        unsigned used = r.u8();
+        for (unsigned k = 0; k < used && r.ok; ++k) read_quantum(r, bank.pads.data(), bank_pads);
     } else if (name == "BCOL") {
         unsigned coloured = r.u8();
         for (unsigned k = 0; k < coloured && r.ok; ++k) {
@@ -2677,7 +2764,7 @@ BankFile bank_of(const Project& project, unsigned track, unsigned bank, const ch
             if (!project.samples[s].used()) pad = PadSound {};
             else {
                 if (mapped[s] < 0) { mapped[s] = int(files); out.samples[files++] = project.samples[s]; }
-                pad.sample = uint16_t(mapped[s]);
+                pad.renumber(uint16_t(mapped[s]));
             }
         }
         out.pads[k] = pad;

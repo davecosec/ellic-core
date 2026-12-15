@@ -53,6 +53,7 @@
 #include "melodee/model/card_folders.h"
 #include "melodee/shell/auto_sample.h"
 #include "melodee/engine/loop_find.h"
+#include "melodee/engine/quantum_find.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/engine/note_fx.h"
 #include "melodee/engine/print_player.h"
@@ -4703,6 +4704,289 @@ void loop_finder() {
     const size_t w = size_t(0.02f * rate);
     CHECK(std::fabs(rms(fading.start - w, w) - rms(fading.end - w, w)) < 0.3);
     CHECK(std::fabs(rms(fading.end - w, w) - rms(fading.end, w)) < 0.3);
+}
+
+// Quantum, LOOP's third setting: a pad's sound plays to its tail and the tail is held at its level, from the numbers
+// find_quantum() gives, at any device rate and pitch; what has no tail plays once; the files keep it.
+void quantum_loops() {
+    const unsigned rate = 48000;
+    const size_t frames = rate * 4;
+    auto make = [&](auto&& sound) {
+        SampleData d;
+        d.rate = rate; d.frames = uint32_t(frames);
+        d.left.resize(frames);
+        for (size_t f = 0; f < frames; ++f) d.left[f] = float(sound(double(f) / rate));
+        d.right = d.left;
+        return d;
+    };
+    uint32_t seed = 7;
+    double before = 0, high = 0;
+    auto tone = [](double hz, double t) { return std::sin(2 * M_PI * hz * t); };
+    SampleData bass = make([&](double t) { return 0.6 * std::exp(-1.2 * t) * (tone(55, t) + 0.3 * tone(110, t) * std::exp(-t)); });
+    SampleData chord = make([&](double t) { return 0.15 * std::exp(-0.7 * t) * (tone(220, t) + tone(277.18, t) + tone(329.63, t) + tone(415.3, t)); });
+    SampleData cymbal = make([&](double t) {
+        seed = seed * 1664525 + 1013904223;
+        const double white = double(seed >> 8) / (1 << 23) - 1;
+        high = 0.8 * (high + white - before); before = white;
+        return 0.4 * high * std::exp(-1.5 * t);
+    });
+    SampleData beating = make([&](double t) { return 0.3 * std::exp(-0.9 * t) * (tone(110, t) + tone(110.9, t)); });
+    SampleData click = make([&](double t) { return 0.8 * std::exp(-40 * t) * tone(180, t); });
+
+    auto pad_for = [&](const SampleData& d, uint32_t end) {
+        PadSound pad;
+        pad.sample = 1; pad.decay = 100; pad.velocity_sense = 0; pad.end = end;
+        pad.set_loop(LoopWay::Quantum);
+        const size_t last = end ? std::min<size_t>(frames, size_t(std::llround(end * double(rate) / 44100))) : frames;
+        const auto found = find_quantum({d.left.begin(), d.left.begin() + long(last)}, {d.right.begin(), d.right.begin() + long(last)}, float(rate));
+        pad.tail.is = found.found() ? QuantumLoop::Is::Found : QuantumLoop::Is::None;
+        pad.tail.start = found.start * 44100.0 / rate; pad.tail.end = found.end * 44100.0 / rate;
+        pad.tail.to = end; pad.tail.sample = 1;
+        pad.tail.fade = uint16_t(std::lround(found.fade * 44100.0 / rate)); pad.tail.gain = int16_t(std::lround(found.gain * 100)); pad.tail.equal = found.equal;
+        return pad;
+    };
+    struct Heard { std::vector<float> l; bool sounding = false; };
+    auto play = [&](const SampleData& d, const PadSound& pad, double seconds, double let_go = -1) {
+        SamplerEngine::Table table {};
+        table[1] = &d;
+        auto engine = std::make_unique<SamplerEngine>();
+        engine->set_samples(&table);
+        engine->set_pad(0, pad);
+        engine->note_on(int(sampler_first_note), 127);
+        Heard h;
+        std::vector<float> l(128), r(128);
+        const size_t count = size_t(seconds * dsp::sample_rate());
+        bool off = false;
+        while (h.l.size() < count) {
+            if (!off && let_go >= 0 && h.l.size() >= size_t(let_go * dsp::sample_rate())) { engine->note_off(int(sampler_first_note)); off = true; }
+            std::fill(l.begin(), l.end(), 0.0f); std::fill(r.begin(), r.end(), 0.0f);
+            engine->render_stereo(l.data(), r.data(), 128);
+            h.l.insert(h.l.end(), l.begin(), l.end());
+        }
+        for (size_t f = h.l.size() - 4096; f < h.l.size(); ++f) h.sounding |= std::fabs(h.l[f]) > 1e-5f;
+        return h;
+    };
+    auto level = [](const std::vector<float>& x, size_t at, size_t n) {
+        double sum = 0;
+        for (size_t f = at; f < at + n; ++f) sum += double(x[f]) * x[f];
+        return 10 * std::log10(sum / double(n) + 1e-20);
+    };
+    // How far apart the quietest and the loudest tenth of a second are from the tail's end on, dB.
+    auto swing = [&](const Heard& h, const PadSound& pad) {
+        const size_t n = size_t(dsp::sample_rate() / 10);
+        double low = 1e9, top = -1e9;
+        for (size_t at = size_t(pad.tail.end / 44100 * dsp::sample_rate()) + n; at + n <= h.l.size(); at += n) {
+            const double db = level(h.l, at, n);
+            low = std::min(low, db); top = std::max(top, db);
+        }
+        return top - low;
+    };
+    const struct { const char* name; const SampleData* data; double most; } tails[] {{"bass", &bass, 0.5}, {"chord", &chord, 1.5}, {"cymbal", &cymbal, 4.0}};
+    for (const auto& one : tails)
+        for (uint32_t end : {44100u, 88200u, 0u}) {
+            const PadSound pad = pad_for(*one.data, end);
+            CHECK(pad.tail_held() && pad.loops());
+            const Heard h = play(*one.data, pad, 14);
+            const double moved = swing(h, pad);
+            if (moved > one.most || !h.sounding) std::printf("quantum %s end %u: swing %.1f dB, loop %.0f..%.0f fade %u gain %d\n", one.name, end, moved, pad.tail.start, pad.tail.end, pad.tail.fade, pad.tail.gain);
+            CHECK(h.sounding && moved <= one.most);
+        }
+    { // two strings beating keep their beat, and each of its turns is as loud as the one before
+        const PadSound pad = pad_for(beating, 0);
+        CHECK(pad.tail_held());
+        const Heard h = play(beating, pad, 14);
+        const size_t span = size_t((pad.tail.end - pad.tail.start) / 44100 * dsp::sample_rate()), from = size_t(pad.tail.end / 44100 * dsp::sample_rate());
+        CHECK(h.sounding && std::fabs(level(h.l, from, span) - level(h.l, from + 2 * span, span)) < 0.5);
+    }
+    { // a smooth sound goes round without a step, and up to the tail it is the pad's own sound
+        const PadSound pad = pad_for(bass, 44100);
+        const Heard h = play(bass, pad, 6);
+        float own = 0, round = 0;
+        const size_t end = size_t(pad.tail.end / 44100 * dsp::sample_rate());
+        for (size_t f = 4000; f + 1 < h.l.size(); ++f) {
+            float& most = f < end - 2000 ? own : round;
+            most = std::max(most, std::fabs(h.l[f + 1] - h.l[f]));
+        }
+        CHECK(round < own);
+        PadSound plain = pad;
+        plain.set_loop(LoopWay::Off);
+        const Heard once = play(bass, plain, 6);
+        float apart = 0;
+        for (size_t f = 0; f < size_t(pad.tail.start / 44100 * dsp::sample_rate()) - 200; ++f) apart = std::max(apart, std::fabs(once.l[f] - h.l[f]));
+        CHECK(apart < 1e-5f && !once.sounding);
+    }
+    { // Note On: held while the pad is, then its release
+        PadSound pad = pad_for(chord, 44100);
+        pad.play = PadPlay::Gate;
+        CHECK(play(chord, pad, 8).sounding && !play(chord, pad, 8, 5).sounding);
+    }
+    { // what cannot be held plays once: no tail, reversed, another sample or region, the pad's other layers, a slice
+        const PadSound none = pad_for(click, 0);
+        CHECK(none.tail_known() && !none.loops() && !play(click, none, 6).sounding);
+        PadSound pad = pad_for(bass, 44100);
+        pad.reverse = true; CHECK(!pad.loops() && !play(bass, pad, 6).sounding); pad.reverse = false;
+        pad.end = 50000; CHECK(!pad.tail_known() && !play(bass, pad, 6).sounding); pad.end = 44100;
+        pad.start = 2000; CHECK(pad.tail_held()); // a Start moved about before the tail keeps it
+        pad.start = 44000; CHECK(!pad.tail_known()); pad.start = 0;
+        pad.sample = 2; CHECK(!pad.loops()); pad.sample = 1;
+        CHECK(!slice_sound(pad, 0, 44100, 44100).loops() && layer_sound(pad, 0).loops());
+        pad.layers[0].sample = 1; pad.layers[0].end = 44100;
+        CHECK(!layer_sound(pad, 1).loops());
+    }
+    { // stretched (Warp 150 %) and an octave up, it is held too
+        PadSound pad = pad_for(bass, 44100);
+        pad.warp = 150;
+        CHECK(play(bass, pad, 12).sounding);
+        pad.warp = warp_off; pad.pitch = 12;
+        const Heard h = play(bass, pad, 8);
+        CHECK(h.sounding && swing(h, pad) < 0.5);
+    }
+    { // the files: the numbers to the frame; without the section a plain loop
+        auto project = std::make_unique<Project>();
+        const auto bank = std::make_unique<PatternBank>();
+        load_sound(project->tracks[0], EngineKind::Sampler, 0);
+        std::strcpy(project->samples.edit(1).path, "/card/Bass.wav");
+        project->tracks[0].pads[3] = pad_for(bass, 44100);
+        const PadSound was = project->tracks[0].pads[3];
+        auto same = [&](const PadSound& p) {
+            return p.quantum && p.loop && p.tail_held() && std::fabs(p.tail.start - was.tail.start) < 1e-4 && std::fabs(p.tail.end - was.tail.end) < 1e-4
+                && p.tail.fade == was.tail.fade && p.tail.gain == was.tail.gain && p.tail.equal == was.tail.equal;
+        };
+        auto file = save_project(*project, *bank);
+        const auto back = std::make_unique<Project>();
+        const auto back_bank = std::make_unique<PatternBank>();
+        CHECK(load_project(file, *back, *back_bank).empty() && same(back->tracks[0].pads[3]) && !back->tracks[0].pads[4].quantum);
+        BankFile kit;
+        CHECK(load_bank(save_bank(bank_of(*project, 0, 0, "Held")), kit) && same(kit.pads[3]));
+        const std::string text(file.begin(), file.end());
+        file[text.find("PQNT")] = 'X';
+        CHECK(load_project(file, *back, *back_bank).empty() && back->tracks[0].pads[3].loop && !back->tracks[0].pads[3].quantum);
+    }
+}
+
+// Ping-pong (issue 167): the loop goes to the End, back to its loop point and up again, each turn's frame played once;
+// the other way round from a reversed pad, as long as it is by Warp, and from the card as from memory.
+void ping_pong_loops() {
+    const unsigned rate = unsigned(dsp::model_rate);
+    const float was_rate = dsp::device_rate.load();
+    dsp::device_rate.store(float(rate));
+    SampleData ramp;
+    ramp.rate = rate; ramp.frames = 4000;
+    for (unsigned f = 0; f < ramp.frames; ++f) ramp.left.push_back(float(f + 1) / 8000);
+    ramp.right = ramp.left;
+    PadSound pad;
+    pad.sample = 1; pad.decay = 100; pad.velocity_sense = 0; pad.attack = 0; pad.start = 100; pad.end = 1101; pad.loop_lock = false; pad.loop_start = 600;
+    pad.set_loop(LoopWay::PingPong);
+    auto play = [&](const SampleData& d, const PadSound& sound, size_t count, auto&& at_block) {
+        SamplerEngine::Table table {};
+        table[1] = &d;
+        auto engine = std::make_unique<SamplerEngine>();
+        engine->set_samples(&table);
+        engine->set_pad(0, sound);
+        engine->note_on(int(sampler_first_note), 127);
+        std::vector<float> heard, l(128), r(128);
+        while (heard.size() < count) {
+            std::fill(l.begin(), l.end(), 0.0f); std::fill(r.begin(), r.end(), 0.0f);
+            at_block(*engine, heard.size());
+            engine->render_stereo(l.data(), r.data(), 128);
+            heard.insert(heard.end(), l.begin(), l.end());
+        }
+        return heard;
+    };
+    // The frame of the region each output frame should be: laid out by hand.
+    auto expected = [](size_t count, bool reverse) {
+        std::vector<int> out;
+        int at = reverse ? 1100 : 100, way = reverse ? -1 : 1;
+        bool looped = reverse;
+        while (out.size() < count) {
+            out.push_back(at);
+            if (way > 0 && at == 1100) { way = -1; looped = true; }
+            else if (way < 0 && looped && at == 600) way = 1;
+            at += way;
+        }
+        return out;
+    };
+    for (bool reverse : {false, true})
+        for (bool plain : {true, false}) { // the short loop for plain runs, and the full one
+            PadSound sound = pad;
+            sound.reverse = reverse;
+            const auto h = play(ramp, sound, 12000, [&](SamplerEngine&, size_t) { SamplerEngine::plain_runs = plain; });
+            const auto want = expected(h.size(), reverse);
+            const double scale = h[9000] / ramp.left[size_t(want[9000])]; // the pad's level, once its attack is over
+            double apart = 0;
+            for (size_t f = 4000; f < h.size(); ++f) apart = std::max(apart, std::fabs(h[f] - scale * ramp.left[size_t(want[f])]));
+            CHECK(scale > 0.1 && apart < 1e-4);
+        }
+    SamplerEngine::plain_runs = true;
+    { // End moved as it goes back: it goes on from where it was, no jump
+        const auto h = play(ramp, pad, 6000, [&](SamplerEngine& e, size_t done) { if (done == 1280) { PadSound longer = pad; longer.end = 1301; e.set_pad(0, longer); } });
+        float most = 0;
+        for (size_t f = 1000; f + 1 < 1600; ++f) most = std::max(most, std::fabs(h[f + 1] - h[f]));
+        CHECK(most < 3.0f / 8000);
+        CHECK(*std::max_element(h.begin() + 2000, h.end()) > *std::max_element(h.begin(), h.begin() + 1280) * 1.15f); // up to the new End
+    }
+    // A tone, warped both ways (Tones and Beats): it plays on at its level, and stops by a second hit's rules as a loop does.
+    SampleData tone;
+    tone.rate = rate; tone.frames = rate * 2;
+    for (unsigned f = 0; f < tone.frames; ++f) tone.left.push_back(0.5f * float(std::sin(2 * M_PI * 220 * f / rate)));
+    tone.right = tone.left;
+    for (int how : {0, 1})
+        for (bool reverse : {false, true}) {
+            PadSound sound = pad;
+            sound.start = 0; sound.end = 44100; sound.loop_start = 11025; sound.warp = 150; sound.reverse = reverse;
+            const auto h = play(tone, sound, rate * 8, [&](SamplerEngine& e, size_t done) { if (!done) e.set_param(sampler::FollowHow, how); });
+            double low = 1e9, high = 0;
+            for (size_t at = rate; at + 4410 <= h.size(); at += 4410) {
+                double sum = 0;
+                for (size_t f = at; f < at + 4410; ++f) sum += double(h[f]) * h[f];
+                low = std::min(low, sum); high = std::max(high, sum);
+            }
+            CHECK(low > 0 && 10 * std::log10(high / low) < 3);
+        }
+    { // what the screen draws: the place heard goes up and down with the sound, each way a pass
+        SamplerEngine::Table table {};
+        table[1] = &ramp;
+        auto engine = std::make_unique<SamplerEngine>();
+        engine->set_samples(&table);
+        engine->set_pad(0, pad);
+        engine->note_on(int(sampler_first_note), 127);
+        const auto want = expected(8192, false);
+        std::vector<float> l(128), r(128);
+        bool right = true;
+        for (size_t done = 128; done + 256 < want.size(); done += 128) {
+            engine->render_stereo(l.data(), r.data(), 128);
+            TrackTaps taps;
+            engine->taps(taps);
+            right &= taps.count == 1 && taps.voice[0].to == 1101 && taps.voice[0].pong == 1;
+            for (int ahead : {-100, 0, 90}) {
+                const auto heard = heard_at(taps.voice[0], ahead);
+                right &= std::fabs(heard.at - want[size_t(long(done) + ahead)]) < 1.5;
+                const uint32_t pass = done + size_t(ahead) <= 1000 ? 0 : uint32_t((done + size_t(ahead) - 1000) / 500) + 1;
+                right &= heard.pass == pass || (long(done) + ahead - 1000) % 500 < 2;
+            }
+        }
+        CHECK(right);
+    }
+    { // the files, and an older build's reading of them
+        auto project = std::make_unique<Project>();
+        const auto bank = std::make_unique<PatternBank>();
+        load_sound(project->tracks[0], EngineKind::Sampler, 0);
+        std::strcpy(project->samples.edit(1).path, "/card/Ramp.wav");
+        project->tracks[0].pads[3] = pad;
+        auto file = save_project(*project, *bank);
+        const auto back = std::make_unique<Project>();
+        const auto back_bank = std::make_unique<PatternBank>();
+        CHECK(load_project(file, *back, *back_bank).empty() && back->tracks[0].pads[3].loop_way() == LoopWay::PingPong && back->tracks[0].pads[4].loop_way() == LoopWay::Off);
+        BankFile kit;
+        CHECK(load_bank(save_bank(bank_of(*project, 0, 0, "Pong")), kit) && kit.pads[3].loop_way() == LoopWay::PingPong);
+        const std::string text(file.begin(), file.end());
+        file[text.find("PPNG")] = 'X';
+        CHECK(load_project(file, *back, *back_bank).empty() && back->tracks[0].pads[3].loop_way() == LoopWay::On);
+        project->samples.edit(1).frames = 4000; project->samples.edit(1).streamed = true;
+        const auto holds = stream_holds(*project);
+        CHECK(holds.size() == 1 && holds[0].second == (std::vector<HeldRange> {{100, 100, false}, {600, 600, false}, {1101, 1101, true}}));
+    }
+    dsp::device_rate.store(was_rate);
 }
 
 void keygroup_reader() {
@@ -12186,6 +12470,23 @@ void long_samples_streamed() {
             return at;
         }, 200));
     }
+    // Ping-pong, its loop point and its End held both ways: to the End, back and up again, no gap at a turn; a loop
+    // longer than what is held (its stream turned round) and one shorter (which needs none); reversed, the same from the End.
+    for (uint32_t loop_start : {450000u, 490000u})
+        for (bool reverse : {false, true}) {
+            PadSound pad; pad.sample = 0; pad.start = 441000; pad.end = 494100; pad.loop_lock = false; pad.loop_start = loop_start; pad.reverse = reverse;
+            pad.set_loop(LoopWay::PingPong);
+            const uint32_t start = data->own(pad.start), last = data->own(pad.end) - 1, point = data->own(pad.loop_start);
+            hold(start, false); hold(point, false); hold(last + 1, true);
+            std::vector<uint32_t> want;
+            uint32_t at = reverse ? last : start;
+            for (int way = reverse ? -1 : 1; want.size() < 128 * 1500; at = uint32_t(int64_t(at) + way)) { // 4 s
+                want.push_back(at);
+                if (way > 0 && at == last) way = -1;
+                else if (way < 0 && at == point) way = 1;
+            }
+            CHECK(matches(play(pad, 1500), [&](unsigned f) { return double(want[f]); }, 200));
+        }
     { // Warp (Tones) and CLOUD on a long sample play as on the same sample in memory, to the frame
         SampleData mem;
         CHECK(read_wav(path, mem, 60).empty() && mem.frames == frames && mem.rate == rate);
@@ -14557,15 +14858,18 @@ void pad_flatten() {
         const auto after = hear(*after_project, {&tone, flat.get()}, 2, size_t(rate * 3));
         CHECK(same_after_attack(before, after, std::min(made.left.size(), before.first.size())));
     }
-    { // A loop: the first pass and two turns, the second turn kept as the loop; round it again, as the pad went on.
+    // A loop: the first pass and two turns, the second turn kept as the loop; round it again, as the pad went on. A
+    // ping-pong one's turn is there and back, kept as a plain loop.
+    for (bool pong : {false, true}) {
         auto project = std::make_unique<Project>();
         tone_kit(*project, 0);
         auto& pad = project->tracks[0].pads[3];
         pad.end = 11025; pad.loop = true; pad.loop_lock = false; pad.loop_start = 4410; // a quarter second, round from 0.1 s
+        pad.pong = pong;
         const auto before = hear(*project, {&tone, nullptr}, 3, size_t(rate * 2));
         PadAudio made;
         auto flat = flatten(*project, 3, made);
-        const double span = (11025 - 4410) * rate / 44100.0, first = 11025 * rate / 44100.0;
+        const double span = (pong ? 2 * (11024 - 4410) : 11025 - 4410) * rate / 44100.0, first = (pong ? 4410 + 2 * (11024 - 4410) : 11025) * rate / 44100.0;
         CHECK(made.loop_at >= 0 && std::fabs(double(made.loop_at) - (first + span)) <= 2 && std::fabs(double(made.left.size()) - (first + 2 * span)) <= 2);
         auto after_project = std::make_unique<Project>(*project);
         auto& kit = after_project->tracks[0];
@@ -19386,6 +19690,8 @@ static void* run_tests(void*) {
     keygroup_reader();
     xpm_writer();
     loop_finder();
+    quantum_loops();
+    ping_pong_loops();
     auto_probe();
     external_notes();
     release_fitting();

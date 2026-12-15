@@ -30,6 +30,9 @@ struct LoopPoints {
     uint32_t start = 0, end = 0; // end: the frame the loop jumps back from (start plays next)
     float match = 0;             // how alike the two places were, 0..1
     bool moving = false;         // the sound moves: the long loop
+    uint32_t fade = 0;           // the frames before `end` that were crossfaded
+    bool equal = false;          // by equal power (the two places unlike), else straight
+    float raised = 0;            // dB the loop's end was raised by (a fading note)
     bool found() const { return end > start; }
 };
 

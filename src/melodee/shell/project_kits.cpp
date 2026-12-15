@@ -43,7 +43,7 @@ KitImport import_kit(const Project& from, unsigned track, Track& into, const std
             unsigned s = pad.sample % sample_slots;
             if (mapped[s] == -2) mapped[s] = from.samples[s].used() ? slot_for(from.samples[s]) : -1;
             if (mapped[s] < 0) { pad = PadSound {}; into.pad_fx.at[n] = Chain {{}, pad_slots}; ++result.missing; }
-            else { pad.sample = uint16_t(mapped[s]); ++result.pads; }
+            else { pad.renumber(uint16_t(mapped[s])); ++result.pads; }
         }
         for (auto& l : pad.layers) { // its layers' files too (roadmap P3); a layer without a slot is left out
             if (!l.used()) continue;
@@ -70,7 +70,7 @@ KitImport import_bank(const BankFile& from, unsigned bank, Track& into, const st
             unsigned s = pad.sample % mapped.size();
             if (mapped[s] == -2) mapped[s] = from.samples[s].used() ? slot_for(from.samples[s]) : -1;
             if (mapped[s] < 0) { pad = PadSound {}; ++result.missing; }
-            else { pad.sample = uint16_t(mapped[s]); ++result.pads; }
+            else { pad.renumber(uint16_t(mapped[s])); ++result.pads; }
         }
         for (auto& l : pad.layers) { // layers (roadmap P3)
             if (!l.used()) continue;

@@ -311,6 +311,13 @@ public:
     struct PartFound { uint16_t slot = 0; uint32_t from = 0, to = 0; std::string path; int8_t root = root_unread, cents = cents_unread; };
     bool find_part_note(unsigned n, uint32_t from, uint32_t to);
     bool part_note(PartFound& out);
+    // MIDI thread: the tail a Quantum pad on slot `n` holds (engine/quantum_find.h) in the region `from` to `to`
+    // (44.1 kHz frames, 0 its end; the last tail_seconds of a longer one), found the same way, one at a time.
+    // pad_tail() gives it once: Unknown when the slot held no sound to read.
+    static constexpr unsigned tail_seconds = 20;
+    struct TailFound { QuantumLoop tail {}; std::string path; };
+    bool find_pad_tail(unsigned n, uint32_t from, uint32_t to);
+    bool pad_tail(TailFound& out);
     // The same going one way (the wheel's fine edit, shell/fine_edit.cpp): the first crossing at or past `frame`.
     uint32_t zero_crossing_toward(unsigned n, uint32_t frame, int way) const;
     // Trim and Chop zoomed in (shell/zoom_view.h): slot `n`'s peaks between two frames in `columns` columns
@@ -335,6 +342,11 @@ private:
     enum class PartSearch : uint8_t { Idle, Running, Done };
     std::atomic<PartSearch> part_search {PartSearch::Idle};
     PartFound part_found; // the pool thread's while Running, the MIDI thread's else
+    std::atomic<PartSearch> tail_search {PartSearch::Idle};
+    TailFound tail_found; // as part_found
+    // The frames `from` to `to` (44.1 kHz ones) of slot `n` read for a search, on a pool thread; `first` the first's
+    // place among the sample's own. No frames when the slot holds no sound to read, or the card failed.
+    SampleData part_of(unsigned n, uint32_t from, uint32_t to, uint32_t& first, std::string& path);
     struct Request { uint16_t slot = 0; char path[sizeof(SampleRef::path)] {}; bool find_note = true; };
     void scan();
     void make(const SampleJob& job);

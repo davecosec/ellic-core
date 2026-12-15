@@ -40,7 +40,8 @@ struct VoiceTap {
     int16_t pad = -1;       // the pad (sampler_pads: the audition voice, Chop's or the Samples preview); -1 none
     uint16_t slot = 0xffff; // the sample
     uint8_t flags = 0;      // tap::Flag
-    uint8_t spare[3] {};
+    uint8_t pong = 0;       // a ping-pong loop's: 1, or 2 of a pad that starts at its end (reversed); `step` says which way it goes now
+    uint8_t spare[2] {};
 };
 
 // One grain of a cloud (mock 6): where it started reading, where it reads
@@ -113,6 +114,7 @@ struct HeardPlace {
     double at = 0;
     bool begun = true;
     uint32_t pass = 0;
+    bool back = false; // a ping-pong loop, towards its loop point
 };
 inline HeardPlace heard_at(const VoiceTap& t, double frames) {
     HeardPlace h;
@@ -134,6 +136,16 @@ inline HeardPlace heard_at(const VoiceTap& t, double frames) {
     // whether a place before the loop point is the first pass or the lap before.
     const double speed = std::fabs(double(t.step));
     const double round_lo = std::clamp(double(t.loop_at), lo, std::max(lo, hi - 1)), span = std::max(1.0, hi - round_lo);
+    if (t.pong) { // to the last frame and back to the loop point, each way a pass; laid out as one round, up then down
+        const double leg = std::max(1.0, hi - 1 - round_lo), begins = t.pong == 2 ? leg : std::max(1.0, hi - 1 - lo);
+        auto legs = [&](double travelled) { return travelled >= begins ? uint32_t((travelled - begins) / leg) + 1 : 0u; };
+        double round = (t.step < 0 ? 2 * leg - (double(t.at) - round_lo) : double(t.at) - round_lo) + speed * frames;
+        if (round >= 0 || legs(double(t.age) * speed)) round = std::fmod(std::fmod(round, 2 * leg) + 2 * leg, 2 * leg);
+        h.back = round > leg;
+        h.at = std::max(lo, round_lo + (h.back ? 2 * leg - round : round));
+        h.pass = legs((double(t.age) + frames) * speed);
+        return h;
+    }
     const double first = t.step < 0 ? span : std::max(1.0, hi - 1 - lo);
     auto pass_of = [&](double travelled) { return travelled >= first ? uint32_t((travelled - first) / span) + 1 : 0u; };
     const uint32_t tap_pass = pass_of(double(t.age) * speed);

@@ -56,7 +56,19 @@ inline StreamHolds stream_holds(const Project& project, const Slices* chop = nul
                 if (pad.reverse) add(layer.sample, {end, end, true});
                 else add(layer.sample, {start, start, false});
                 if (!pad.loop) continue;
+                if (pad.quantum) { // its tail's loop point, and the frames before it that the end fades into
+                    if (n || !pad.tail_held()) continue;
+                    const uint32_t point = std::min(uint32_t(pad.tail.start), end - 1), fade = pad.tail.fade + 2u;
+                    add(layer.sample, {point > fade ? point - fade : 0, point, false});
+                    add(layer.sample, {point, point, false});
+                    continue;
+                }
                 const uint32_t point = n ? start : std::clamp(pad.loop_point(), start, end - 1); // a layer loops from its own start
+                if (pad.pong) { // where it turns, read both ways
+                    add(layer.sample, {point, point, false});
+                    add(layer.sample, {end, end, true});
+                    continue;
+                }
                 if (!pad.reverse) add(layer.sample, {point > seam ? point - seam : 0, point, false});
                 if (seam) add(layer.sample, {end, end + seam, false}); // a seam read past the end
             }

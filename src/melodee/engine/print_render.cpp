@@ -34,8 +34,8 @@ PadAudio render_pad(EngineHost& host, unsigned track, unsigned pad, const PadSou
     const float rate = dsp::sample_rate();
     const unsigned B = EngineHost::block, t = track % track_count, k = pad % sampler_pads;
     const bool gate = sound.play == PadPlay::Gate;
-    const bool looping = sound.loop && !sound.cloud;          // kept as a loop
-    const bool endless = sound.cloud && sound.loop && !gate;  // a one shot's looping cloud: cut at cloud_hold
+    const bool looping = sound.loops() && !sound.cloud;          // kept as a loop
+    const bool endless = sound.cloud && sound.loops() && !gate;  // a one shot's looping cloud: cut at cloud_hold
     const bool cloud_held = sound.cloud && gate;              // Note On's cloud: let go at cloud_hold
     host.set_print_tap(t, false);
     host.watch_taps(int(t));
@@ -72,7 +72,9 @@ PadAudio render_pad(EngineHost& host, unsigned track, unsigned pad, const PadSou
                 if (followed < 0) followed = int64_t(tap.serial);
                 if (int64_t(tap.serial) != followed || !(tap.flags & tap::Wrapped) || turned >= turns.size()) continue;
                 // Frames of the file since it went round, over how fast it reads them: how far back in the block.
-                const double into = tap.step < 0 ? double(tap.to) - double(tap.at) : double(tap.at) - double(tap.loop_at);
+                const double leg = double(tap.to) - 1 - double(tap.loop_at);
+                const double into = tap.pong && tap.step < 0 ? 2 * leg - (double(tap.at) - double(tap.loop_at)) // it goes round at its loop point
+                                  : tap.step < 0 ? double(tap.to) - double(tap.at) : double(tap.at) - double(tap.loop_at);
                 const double back = std::clamp(into / std::max(1e-9, double(std::fabs(tap.step))), 0.0, double(B));
                 turns[turned++] = now - uint64_t(std::llround(back));
             }

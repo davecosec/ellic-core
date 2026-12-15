@@ -289,6 +289,13 @@ std::vector<Layer> wav_layers(const Project& project, const PadSound& pad, Mpc3E
         layer.end = sound.end ? file_frame(sound.end, rate) : -1;
         layer.loop = pad.loop;
         layer.loop_start = file_frame(pad.loop_lock ? sound.start : pad.loop_start, rate);
+        if (pad.quantum) { // its held tail as a plain loop, without Quantum's crossfade and level; none, no loop
+            layer.loop = !l && pad.loops();
+            if (layer.loop) {
+                layer.loop_start = std::llround(pad.tail.start * double(rate ? rate : dsp::model_rate) / dsp::model_rate);
+                layer.end = std::llround(pad.tail.end * double(rate ? rate : dsp::model_rate) / dsp::model_rate);
+            }
+        }
         layer.reverse = pad.reverse;
         layer.low_velocity = l ? sound.low : 0; // the MPC's first layer starts at 0, as it saves one
         layer.high_velocity = sound.high;
@@ -372,7 +379,7 @@ void fill_sound(const juce::var& instrument, const PadSound& pad, bool muted, in
     put(instrument, "monophonic", pad.mono);
     put(instrument, "polyphony", whole(pad.mono ? 1 : 0)); // MPC 3 makes a pad of polyphony 1 mono again; poly is 0, as it saves one
     put(instrument, "whichMuteGroup", whole(pad.group));
-    put(instrument, "loopLock", pad.loop_lock);
+    put(instrument, "loopLock", pad.loop_lock && !pad.quantum);
     const auto& mix = field(instrument, "mixable");
     put(mix, "volume", real(mpc_volume(pad.level)));
     put(mix, "pan", real(mpc_pan_of(pad.pan)));

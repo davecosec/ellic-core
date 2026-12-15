@@ -155,6 +155,7 @@ LoopPoints find_loop(std::vector<float>& left, std::vector<float>& right, uint64
         out.end = end;
         out.match = match;
         out.moving = true;
+        out.fade = fade; out.equal = !straight;
         return out;
     }
     const uint64_t earliest = std::max<uint64_t>({end > longest ? end - longest : 0, held / 4, uint64_t(window) * 2});
@@ -204,6 +205,8 @@ LoopPoints find_loop(std::vector<float>& left, std::vector<float>& right, uint64
     out.start = start;
     out.end = end;
     out.match = best_shape;
+    out.fade = fade; out.equal = smeared;
+    out.raised = faded > 0.05f ? faded : 0.0f;
     return out;
 }
 

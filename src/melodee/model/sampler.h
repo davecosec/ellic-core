@@ -138,6 +138,22 @@ struct PartNote {
     bool keyed = false;
 };
 
+enum class LoopWay : uint8_t { Off, On, PingPong, Quantum }; // what the LOOP key goes through
+
+// A pad's Quantum loop (PadSound::quantum): where the tail of its sound goes round so it never ends, found on the
+// library's threads (engine/quantum_find.h) for the sample and region of the pad, and played live: the sample's
+// frames stay as they are. Frames are 44.1 kHz ones with their fraction, so they land on the sample's own at any rate.
+struct QuantumLoop {
+    enum class Is : uint8_t { Unknown, Found, None }; // not looked for yet; found; a sound with no tail to hold
+    double start = 0, end = 0;
+    uint32_t from = 0, to = 0;   // the region it was found for (PadSound::start, end)
+    uint16_t sample = no_sample; // and the sample
+    uint16_t fade = 0;           // the frames before `end` crossfaded with those before `start`
+    int16_t gain = 0;            // hundredths of a dB the sound fades by over the loop, made up
+    Is is = Is::Unknown;
+    bool equal = false;          // an equal-power crossfade, else a straight one
+};
+
 struct PadSound {
     uint16_t sample = no_sample;  // index into Project::samples
     uint32_t start = 0, end = 0;  // frames; end 0 means the sample's end
@@ -219,6 +235,26 @@ struct PadSound {
     bool part_noted() const { return (start || end) && note.start == start && note.end == end; } // `note` is of the part it plays now
     // Its part picked or moved by hand: its note is the pad's, once found.
     void part_moved() { note = PartNote {start, end, root_unread, cents_unread, true}; }
+    // Ping-pong (issue 167): with `loop` on, the loop goes to the End, back to its loop point and up again. Kept in
+    // PPNG; older builds play the plain loop.
+    bool pong = false;
+    // Quantum, LOOP's last setting: with `loop` on, the sound plays to its tail and the tail is held. Kept in PQNT;
+    // older builds play the plain loop.
+    bool quantum = false;
+    QuantumLoop tail {};
+    // `tail` is this region's: one found stays good while the Start moves about before it.
+    bool tail_known() const {
+        if (tail.is == QuantumLoop::Is::Unknown || tail.sample != sample || tail.to != end) return false;
+        return tail.is == QuantumLoop::Is::Found ? tail.start > double(start) : tail.from == start;
+    }
+    bool tail_held() const { return quantum && tail_known() && tail.is == QuantumLoop::Is::Found && !reverse && !cloud; }
+    // The pad's sample is in another slot now (a kit loaded, a bank saved), the same sound.
+    void renumber(uint16_t slot) { if (tail.sample == sample) tail.sample = slot; sample = slot; }
+    // Whether a hit goes round: a Quantum pad with no tail to hold (or none found yet) plays once.
+    bool loops() const { return loop && (!quantum || tail_held()); }
+    // LOOP's settings, one at a time.
+    LoopWay loop_way() const { return !loop ? LoopWay::Off : quantum ? LoopWay::Quantum : pong ? LoopWay::PingPong : LoopWay::On; }
+    void set_loop(LoopWay way) { loop = way != LoopWay::Off; pong = way == LoopWay::PingPong; quantum = way == LoopWay::Quantum; }
     uint32_t loop_point() const { return loop_lock ? start : loop_start; }
     bool used() const { return sample != no_sample; }
     bool warped() const { return warp == warp_seq || warp >= warp_min; }
@@ -355,6 +391,7 @@ inline PadSound layer_sound(const PadSound& sound, unsigned n) {
     one.gain = int16_t(std::clamp(sound.gain + l.gain, -9600, 6000));
     one.pan = int8_t(std::clamp(sound.pan + l.pan, -50, 50));
     one.loop_lock = true; // a layer loops from its own start
+    one.tail = {}; // Quantum holds layer 1's tail only: the others play once
     one.layers = {};
     return one;
 }
@@ -393,6 +430,7 @@ inline PadSound slice_sound(const PadSound& parent, uint32_t start, uint32_t end
     one.layer_play = LayerPlay::Velocity;
     one.link = 0;
     one.loop_lock = true; one.loop_start = 0;
+    one.tail = {}; // the parent's region's: a slice of a Quantum pad plays once
     if (parent.warp == warp_seq && parent.beats) {
         if (const uint16_t tempo = beats_tempo(parent.beats, region)) one.own_tempo = tempo;
     }
