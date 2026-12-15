@@ -29,4 +29,13 @@ struct HearStatus {
 };
 HeardNotes hear_notes(const float* mono, uint32_t frames, float rate, NoteSound sound, bool poly, HearStatus* status = nullptr);
 
+// The same from starts found by something else (engine/note_sections.h): a plucked or struck sound's, in any order. Each
+// gets its end, its velocity and its bend here; none is added. In Mono the surest of those that begin together.
+struct NoteStart {
+    double seconds = 0;
+    uint8_t key = 60;
+    float strength = 1; // as AudioNote's
+};
+HeardNotes hear_notes(const float* mono, uint32_t frames, float rate, NoteSound sound, bool poly, const std::vector<NoteStart>& starts, HearStatus* status = nullptr);
+
 } // namespace melodee

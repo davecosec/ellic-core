@@ -19033,6 +19033,44 @@ static void hum_is_no_note() {
     }
 }
 
+// Starts found by something else: each gets its end, its velocity and its place here, and no note is added to them.
+static void notes_from_starts() {
+    for (float rate : {44100.0f, 48000.0f, 96000.0f}) {
+        std::vector<float> x(size_t(rate * 3));
+        std::vector<NoteStart> starts;
+        for (double at : {0.5, 1.5}) {
+            pluck(x, rate, {40, 47, 52, 55}, at, at < 1 ? 1 : 0.6, at < 1 ? 0.2f : 0.05f); // the second 12 dB under the first
+            for (int key : {40, 47, 52, 55}) starts.push_back({at + 0.01 * (key == 55), uint8_t(key), key == 47 ? 0.7f : 1.5f});
+        }
+        std::reverse(starts.begin(), starts.end()); // in any order
+        const auto heard = hear_notes(x.data(), uint32_t(x.size()), rate, NoteSound::Guitar, true, starts);
+        CHECK(heard.notes.size() == starts.size() && heard.rate == rate && heard.frames == x.size());
+        CHECK(std::is_sorted(heard.notes.begin(), heard.notes.end(), [](const AudioNote& a, const AudioNote& b) { return a.start != b.start ? a.start < b.start : a.key < b.key; }));
+        for (const auto& s : starts) {
+            const auto n = std::find_if(heard.notes.begin(), heard.notes.end(), [&](const AudioNote& v) { return v.key == s.key && std::fabs(v.start / double(rate) - s.seconds) < 0.001; });
+            CHECK(n != heard.notes.end());
+            if (n == heard.notes.end()) continue;
+            const double end = n->end / double(rate);
+            CHECK(n->strength == s.strength);
+            CHECK(end > s.seconds + 0.15 && end < s.seconds + 0.35); // as long as a tone this short rings
+            CHECK(s.seconds < 1 ? n->velocity == 127 : n->velocity > 90 && n->velocity < 120);
+        }
+        const auto one = hear_notes(x.data(), uint32_t(x.size()), rate, NoteSound::Guitar, false, {{0.5, 40, 1.2f}, {0.52, 52, 1.6f}, {0.54, 55, 1.1f}, {1.5, 47, 0.6f}});
+        CHECK(heard_as(one, {{52, 0.52}}) && one.notes.size() == 2);
+        CHECK(hear_notes(x.data(), uint32_t(x.size()), rate, NoteSound::Guitar, true, std::vector<NoteStart> {}).notes.empty());
+        const auto twice = hear_notes(x.data(), uint32_t(x.size()), rate, NoteSound::Guitar, true, {{0.5, 40, 2}, {0.6, 40, 2}}); // ended by its key struck again
+        CHECK(twice.notes.size() == 2 && twice.notes[0].end == twice.notes[1].start);
+        // Past the end, or of no key there is: left out.
+        CHECK(hear_notes(x.data(), uint32_t(x.size()), rate, NoteSound::Guitar, true, {{9, 52, 2}, {-1, 52, 2}, {1, 200, 2}, {1, 3, 2}}).notes.empty());
+    }
+    std::vector<float> hum(44100 * 2);
+    for (size_t n = 0; n < hum.size(); ++n) hum[n] = 0.003f * float(std::sin(2 * M_PI * 50 * n / 44100));
+    CHECK(hear_notes(hum.data(), uint32_t(hum.size()), 44100, NoteSound::Guitar, true, {{0.5, 43, 2}}).notes.empty());
+    HearStatus status;
+    status.stop = true;
+    CHECK(hear_notes(hum.data(), uint32_t(hum.size()), 44100, NoteSound::Guitar, true, {{0.5, 43, 2}}, &status).notes.empty());
+}
+
 // A string left ringing under the next: Mono is one note at a time, and the bend of the one struck last is kept.
 static void mono_is_one_note() {
     const float rate = 44100;
@@ -19346,6 +19384,7 @@ static void* run_tests(void*) {
     pitch_line_notes();
     hum_is_no_note();
     mono_is_one_note();
+    notes_from_starts();
     notes_with_bends();
     notes_to_pattern();
     std::puts("core ok");

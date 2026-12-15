@@ -286,6 +286,64 @@ Ground ground(const std::vector<float>& x) {
     return {*most < quiet && *most - *least < 6, level.front() < quiet && level.front() - *least < 3};
 }
 
+// The sound's spectrum in those bins, `bins` for each of its hops.
+std::vector<float> folded(const std::vector<float>& x, unsigned hops, const Bins& bins, float done, float to, HearStatus* status) {
+    std::vector<float> spectrum(size_t(hops) * bins.bins);
+    Spectra spectra(size, 4.0f / size);
+    std::vector<float> first(size / 2 + 1), second(size / 2 + 1);
+    for (unsigned t = 0; t < hops; t += 2) {
+        if (stopped(status)) break;
+        spectra.run(x, size_t(t) * hop, first.data(), second.data());
+        bins.fold(first.data(), &spectrum[size_t(t) * bins.bins]);
+        if (t + 1 < hops) bins.fold(second.data(), &spectrum[size_t(t + 1) * bins.bins]);
+        if (!(t & 63)) progress(status, done + (to - done) * t / hops);
+    }
+    return spectrum;
+}
+
+struct Struck {
+    uint32_t at, strum; // where it begins, and where the strum it is of does
+    unsigned key;       // of the bins' keys
+    float strength;
+};
+// Each note, by start, until its partials fall away or its key is struck again; its level that of its strum.
+std::vector<AudioNote> rung(const std::vector<float>& x, unsigned hops, const std::vector<float>& spectrum, const Bins& bins, float power,
+                            const std::vector<Struck>& struck, HearStatus* status) {
+    const unsigned n = bins.bins;
+    std::vector<float> level(struck.size());
+    float loudest = -120;
+    for (size_t i = 0; i < struck.size(); ++i) {
+        const size_t from = struck[i].strum, to = std::min(x.size(), from + size_t(rate * 0.06f));
+        double sum = 0;
+        for (size_t f = from; f < to; ++f) sum += double(x[f]) * x[f];
+        level[i] = float(10 * std::log10(sum / std::max<size_t>(1, to - from) + 1e-12));
+        if (struck[i].strength >= 1) loudest = std::max(loudest, level[i]);
+    }
+    std::vector<float> row(n);
+    auto ringing = [&](unsigned t, unsigned k) {
+        for (unsigned b = 0; b < n; ++b) row[b] = std::pow(spectrum[size_t(t) * n + b], power);
+        return dot(row.data(), bins.row(k), n);
+    };
+    const float falls = std::pow(0.12f, power) * 1.6f;
+    std::vector<AudioNote> out;
+    for (size_t i = 0; i < struck.size(); ++i) {
+        if (stopped(status)) return {};
+        const unsigned t = struck[i].at / hop, k = struck[i].key;
+        uint32_t again = hops * hop;
+        for (size_t j = i + 1; j < struck.size(); ++j) if (struck[j].key == k && struck[j].at > struck[i].at) { again = struck[j].at; break; }
+        const unsigned stop = (again + hop - 1) / hop;
+        float peak = 0;
+        for (unsigned a = t + 3; a < std::min(t + 9, hops); ++a) peak = std::max(peak, ringing(a, k));
+        unsigned end = std::min(t + 6, stop);
+        while (end < stop && ringing(end, k) > falls * peak) ++end;
+        AudioNote note;
+        note.start = struck[i].at; note.end = std::min(end * hop, again); note.key = uint8_t(bins.low_key + int(k)); note.strength = struck[i].strength;
+        note.velocity = uint8_t(std::clamp(127 + 1.5f * (level[i] - loudest), 20.0f, 127.0f));
+        out.push_back(note);
+    }
+    return out;
+}
+
 std::vector<AudioNote> strummed_notes(const std::vector<float>& x, const Tuning& tune, int low, int high, bool humming, HearStatus* status) {
     std::vector<AudioNote> out;
     const unsigned hops = unsigned(x.size() / hop);
@@ -297,18 +355,8 @@ std::vector<AudioNote> strummed_notes(const std::vector<float>& x, const Tuning&
     Bins bins(low, high);
     bins.make_shapes(tune.fall, tune.power);
     const unsigned keys = bins.keys, n = bins.bins, count = unsigned(strums.size());
-    std::vector<float> spectrum(size_t(hops) * n);
-    {
-        Spectra spectra(size, 4.0f / size);
-        std::vector<float> first(size / 2 + 1), second(size / 2 + 1);
-        for (unsigned t = 0; t < hops; t += 2) {
-            if (stopped(status)) return out;
-            spectra.run(x, size_t(t) * hop, first.data(), second.data());
-            bins.fold(first.data(), &spectrum[size_t(t) * n]);
-            if (t + 1 < hops) bins.fold(second.data(), &spectrum[size_t(t + 1) * n]);
-            if (!(t & 63)) progress(status, 0.15f + 0.5f * t / hops);
-        }
-    }
+    const std::vector<float> spectrum = folded(x, hops, bins, 0.15f, 0.65f, status);
+    if (stopped(status)) return out;
     // The range levelled by the recording's own mean spectrum, smoothed over 3.5 semitones: a dark guitar's high strings count.
     std::vector<float> gain(n, 1.0f);
     if (tune.level > 0) {
@@ -404,41 +452,40 @@ std::vector<AudioNote> strummed_notes(const std::vector<float>& x, const Tuning&
         std::sort(order.begin(), order.end(), std::greater<>());
         for (size_t o = tune.most; o < order.size(); ++o) own[order[o].second] = 0;
     }
-    // Each note until its partials fall away or its key is struck again; its level that of its strum.
-    std::vector<float> level(count);
-    for (unsigned i = 0; i < count; ++i) {
-        const size_t from = size_t(strums[i].at) * hop, to = std::min(x.size(), from + size_t(rate * 0.06f));
-        double sum = 0;
-        for (size_t f = from; f < to; ++f) sum += double(x[f]) * x[f];
-        level[i] = float(10 * std::log10(sum / std::max<size_t>(1, to - from) + 1e-12));
+    std::vector<Struck> struck;
+    for (unsigned i = 0; i < count; ++i)
+        for (unsigned k = 0; k < keys; ++k)
+            if (const float score = scores[size_t(i) * keys + k]; score > 0) struck.push_back({strums[i].at * hop, strums[i].at * hop, k, score});
+    return rung(x, hops, spectrum, bins, tune.power, struck, status);
+}
+
+std::vector<AudioNote> started_notes(const std::vector<float>& x, const Tuning& tune, bool several, bool humming, const std::vector<NoteStart>& starts, HearStatus* status) {
+    constexpr int low = 28, high = 96; // a seven-string's, and all the frets
+    constexpr uint32_t together = uint32_t(rate * 0.05f);
+    const unsigned hops = unsigned(x.size() / hop);
+    if (hops < 4) return {};
+    std::vector<Struck> struck;
+    for (const auto& s : starts) {
+        const double at = s.seconds * rate + lead * hop;
+        if (!(s.seconds >= 0) || at >= hops * hop || s.key < low || s.key > high || !(s.strength > 0)) continue;
+        if (humming && at <= (lead + 3) * hop) continue;
+        struck.push_back({uint32_t(std::lround(at)), 0, unsigned(s.key - low), s.strength});
     }
-    float loudest = -120;
-    for (unsigned i = 0; i < count; ++i)
-        for (unsigned k = 0; k < keys; ++k) if (scores[size_t(i) * keys + k] >= 1) loudest = std::max(loudest, level[i]);
-    std::vector<float> row(n);
-    auto ringing = [&](unsigned t, unsigned k) {
-        for (unsigned b = 0; b < n; ++b) row[b] = std::pow(spectrum[size_t(t) * n + b], tune.power);
-        return dot(row.data(), bins.row(k), n);
-    };
-    const float falls = std::pow(0.12f, tune.power) * 1.6f;
-    for (unsigned i = 0; i < count; ++i)
-        for (unsigned k = 0; k < keys; ++k) {
-            const float score = scores[size_t(i) * keys + k];
-            if (score <= 0) continue;
-            if (stopped(status)) return {};
-            const unsigned t = strums[i].at;
-            unsigned stop = hops;
-            for (unsigned j = i + 1; j < count; ++j) if (scores[size_t(j) * keys + k] > 0) { stop = strums[j].at; break; }
-            float peak = 0;
-            for (unsigned a = t + 3; a < std::min(t + 9, hops); ++a) peak = std::max(peak, ringing(a, k));
-            unsigned end = std::min(t + 6, stop);
-            while (end < stop && ringing(end, k) > falls * peak) ++end;
-            AudioNote note;
-            note.start = t * hop; note.end = end * hop; note.key = uint8_t(low + int(k)); note.strength = score;
-            note.velocity = uint8_t(std::clamp(127 + 1.5f * (level[i] - loudest), 20.0f, 127.0f));
-            out.push_back(note);
+    std::sort(struck.begin(), struck.end(), [](const Struck& a, const Struck& b) { return a.at != b.at ? a.at < b.at : a.key < b.key; });
+    for (size_t i = 0; i < struck.size(); ++i) struck[i].strum = i && struck[i].at - struck[i - 1].strum < together ? struck[i - 1].strum : struck[i].at;
+    if (!several) { // the surest of each strum
+        std::vector<Struck> single;
+        for (const auto& s : struck) {
+            if (single.empty() || single.back().strum != s.strum) single.push_back(s);
+            else if (s.strength > single.back().strength) single.back() = s;
         }
-    return out;
+        struck = std::move(single);
+    }
+    if (struck.empty()) return {};
+    Bins bins(low, high);
+    bins.make_shapes(tune.fall, tune.power);
+    const auto spectrum = folded(x, hops, bins, 0, 0.9f, status);
+    return rung(x, hops, spectrum, bins, tune.power, struck, status);
 }
 
 // A string bent away from its key no longer rings there, so its note was ended as the bend began: it goes on for as long
@@ -483,14 +530,12 @@ void follow_bends(std::vector<AudioNote>& notes, const std::vector<float>& line,
     }), notes.end());
 }
 
-} // namespace
-
-HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSound sound, bool poly, HearStatus* status) {
+HeardNotes hear(const float* mono, uint32_t frames, float own_rate, NoteSound sound, bool poly, const std::vector<NoteStart>* starts, HearStatus* status) {
     HeardNotes heard;
     heard.frames = frames; heard.rate = own_rate;
     if (!mono || !frames || own_rate <= 0 || stopped(status)) return heard;
     const std::vector<float> x = to_rate(mono, frames, own_rate);
-    const bool several = poly && sound != NoteSound::Voice, plucked = several || sound == NoteSound::Guitar || sound == NoteSound::Bass;
+    const bool several = poly && sound != NoteSound::Voice, plucked = starts || several || sound == NoteSound::Guitar || sound == NoteSound::Bass;
     int low = 38, high = 84; // a guitar's, dropped tunings and its high frets too
     float lowest_hz = 75, highest_hz = 1400;
     if (sound == NoteSound::Bass) { low = 26; high = 67; lowest_hz = 28; highest_hz = 420; }
@@ -498,7 +543,8 @@ HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSo
     if (sound == NoteSound::Voice) { lowest_hz = 70; highest_hz = 1100; }
     const Ground under = ground(x);
     if (under.all) { progress(status, 1); return heard; }
-    if (plucked) heard.notes = strummed_notes(x, several ? chords : lines, low, high, under.first, status);
+    if (starts) heard.notes = started_notes(x, several ? chords : lines, several, under.first, *starts, status);
+    else if (plucked) heard.notes = strummed_notes(x, several ? chords : lines, low, high, under.first, status);
     PitchLine pitch = pitch_line(x, lowest_hz, highest_hz, status);
     if (!plucked && !stopped(status)) heard.notes = line_notes(pitch);
     if (stopped(status)) { heard.notes.clear(); return heard; }
@@ -520,6 +566,16 @@ HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSo
     std::sort(heard.notes.begin(), heard.notes.end(), [](const AudioNote& a, const AudioNote& b) { return a.start != b.start ? a.start < b.start : a.key < b.key; });
     progress(status, 1);
     return heard;
+}
+
+} // namespace
+
+HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSound sound, bool poly, HearStatus* status) {
+    return hear(mono, frames, own_rate, sound, poly, nullptr, status);
+}
+
+HeardNotes hear_notes(const float* mono, uint32_t frames, float own_rate, NoteSound sound, bool poly, const std::vector<NoteStart>& starts, HearStatus* status) {
+    return hear(mono, frames, own_rate, sound, poly, &starts, status);
 }
 
 } // namespace melodee
