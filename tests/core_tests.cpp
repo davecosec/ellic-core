@@ -17240,6 +17240,46 @@ void mixer_spectrum() {
     CHECK(host->spectrum().written() == before);
 }
 
+// Issue 199: a track taken by the Track source and monitored is heard through the input. Its mute and another track's
+// solo silence it there too; the take still hears it (the tap is before mute).
+void monitored_track_mute() {
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    tone_kit(*project, 0); tone_kit(*project, 1);
+    SampleData tone = tone_sample(1000);
+    for (bool post : {true, false}) {
+        auto host = std::make_unique<EngineHost>();
+        host->load(*project, *bank);
+        CHECK(host->offer_sample(0, &tone));
+        std::vector<int32_t> out(256);
+        float taken = 0;
+        auto play = [&](unsigned blocks) { // the mix's peak over the last blocks, the mute's 10 ms let by
+            float most = 0; taken = 0;
+            for (unsigned n = 0; n < blocks + 10; ++n) {
+                host->render(out.data(), 128, 1);
+                if (n < 10) continue;
+                for (int32_t v : out) most = std::max(most, std::fabs(float(v) / 2147483648.0f));
+                for (unsigned f = 0; f < 128; ++f) taken = std::max(taken, std::fabs(host->print_left()[f]));
+            }
+            return most;
+        };
+        auto set = [&](Command::Type type, unsigned t, bool on) { CHECK(host->send({type, uint8_t(t), 0, 0, int16_t(on)})); };
+        host->send({Command::Type::RecordSource, uint8_t(InputSource::Track), 0, 1, int16_t(post)});
+        host->send({Command::Type::Monitor, 0, 0, 0, 1});
+        host->send({Command::Type::NoteOn, 1, 0, uint16_t(sampler_first_note), 100});
+        CHECK(play(5) > 0.1f);
+        set(Command::Type::Mute, 1, true);
+        CHECK(play(5) < 1e-5f && taken > 0.1f);
+        set(Command::Type::Mute, 1, false);
+        CHECK(play(5) > 0.1f);
+        set(Command::Type::Solo, 0, true);
+        CHECK(play(5) < 1e-5f && taken > 0.1f);
+        set(Command::Type::Solo, 0, false);
+        CHECK(play(5) > 0.1f);
+    }
+    std::puts("monitored track mute ok");
+}
+
 void mixer_tracks() {
     auto project = std::make_unique<Project>();
     auto bank = std::make_unique<PatternBank>();
@@ -19680,6 +19720,7 @@ static void* run_tests(void*) {
     input_chain_heard();
     input_through_track();
     channel_strip_sound();
+    monitored_track_mute();
     mixer_tracks();
     mixer_spectrum();
     mixer_submixes();

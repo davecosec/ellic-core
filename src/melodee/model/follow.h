@@ -62,14 +62,14 @@ inline bool follow_plan(const PatternFollow& f, FollowDice& dice, unsigned& acti
     return false;
 }
 
-// A track's patterns, a bit each (those with notes, for a follow action).
+// A track's patterns, a bit each (those a follow action can go to: with notes, or a follow action of their own).
 using PatternSet = std::bitset<pattern_count>;
 
 // What a track did before its pattern, for Return: one of its patterns, or one of these.
 constexpr unsigned follow_nothing = 255; // no pattern before it: it plays on
 constexpr unsigned follow_silence = 254; // the track was off or stopped: silent again
 
-// Where an action goes from pattern `from` among the track's patterns with notes (`filled`, a bit each): another
+// Where an action goes from pattern `from` among the track's patterns it can go to (`filled`, a bit each): another
 // pattern, the same (Again), or -1: the track stops. Next and Previous go round, across the banks; Any is one of the
 // others at random, the same when it is the only one. Nothing filled: it stops. Return goes to
 // what the track did `before`, a pattern without notes too.

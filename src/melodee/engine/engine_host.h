@@ -303,6 +303,8 @@ public:
     // Roadmap P5: how many follow actions have come on a track, and the tracks a STOP left silent (a bit each).
     uint32_t follows_of(unsigned track) const { return follows_now[track % track_count].load(std::memory_order_relaxed); }
     uint32_t stopped_tracks() const { return stopped_now.load(std::memory_order_relaxed); }
+    // The tracks with a launch waiting for its bar as of the last block (a bit each), the pattern playing launched again too (issue 195).
+    uint32_t launches_waiting() const { return launch_waits_now.load(std::memory_order_relaxed); }
     // Issue 40: the tracks whose mute or solo waits for its step (Rec quantize's Q, a bit each), and a kit track's
     // pads whose mute waits (a bit each, 64 to a word).
     uint32_t mutes_waiting() const { return mute_waits_now.load(std::memory_order_relaxed); }
@@ -1479,6 +1481,7 @@ private:
     std::atomic<unsigned> kept_on {0}; // pad-fx C
     std::array<std::atomic<uint32_t>, track_count> follows_now {}; // roadmap P5
     std::atomic<uint32_t> stopped_now {0};
+    std::atomic<uint32_t> launch_waits_now {0};
     std::atomic<uint32_t> mute_waits_now {0};
     std::atomic<uint32_t> track_mutes_now {0}; // issue 179: the tracks muted by Motion, from bit 16 those it moved
     std::array<std::array<std::atomic<uint64_t>, pad_wait_words>, track_count> pad_waits_now {};

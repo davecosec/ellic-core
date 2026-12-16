@@ -3180,14 +3180,15 @@ void EngineHost::leave_pattern(unsigned t, unsigned to) {
     else if (!patterns[t % track_count][slot.pattern % pattern_count]->follow.returns()) slot.before = slot.pattern;
 }
 
-// Its follow action comes, on this tick: another of the track's patterns with notes from its top, the same again, or
-// the track stops (silent until a launch or Play). The shell follows by follows_of().
+// Its follow action comes, on this tick: another of the track's patterns from its top (one with notes, or a silent one
+// with a follow action of its own: issue 190), the same again, or the track stops (silent until a launch or Play). The
+// shell follows by follows_of().
 void EngineHost::follow(unsigned t) {
     auto& slot = slots[t % track_count];
     unsigned action = slot.follow_do;
     slot.follow_do = 0;
     PatternSet filled;
-    for (unsigned p = 0; p < pattern_count; ++p) if (!patterns[t][p]->empty()) filled.set(p);
+    for (unsigned p = 0; p < pattern_count; ++p) if (!patterns[t][p]->empty() || patterns[t][p]->follow.on()) filled.set(p);
     int to = follow_target(action, slot.pattern, filled, dice, slot.before);
     follows_now[t].store(follows_now[t].load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     if (to < 0) { stop_track(t); return; } // STOP
@@ -4761,8 +4762,10 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     // Monitor: the source heard with the mix, eased in and out (moved to another track or to none: out, then in there).
     // Through an audio track: into it as its take plays back, before its chain. Else through the master chain and
     // compressor as a take played back from a pad is: a hardware or USB source at a centred pad's pan law, the level a
-    // kit pad at unity plays its take at; a tapped track as it is. Never into a render.
-    monitor_now.aim(monitored && live_track == through && !render_out.running() && !render_out.cued() ? 1.0f : 0.0f, frames, snap_mix);
+    // kit pad at unity plays its take at; a tapped track as it is, while it is heard (the tap is before its mute and the
+    // solos, so a muted track still records: issue 199). Never into a render.
+    const bool tap_silenced = tapping && !heard(tapped);
+    monitor_now.aim(monitored && !tap_silenced && live_track == through && !render_out.running() && !render_out.cued() ? 1.0f : 0.0f, frames, snap_mix);
     const float* heard_l = record_l; // the input after its strip (the mixer), as Monitor hears it
     const float* heard_r = record_r;
     if (live_track >= 0) {
@@ -5380,7 +5383,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         chains_resting_now.store(resting, std::memory_order_relaxed);
     }
     { // freeze plan F2b: packs whose voices have faded handed back; what is frozen, playing and asleep, published
-        uint32_t frozen_bits = 0, playing_bits = 0, sleeping_bits = 0, under = 0, waited = 0;
+        uint32_t frozen_bits = 0, playing_bits = 0, sleeping_bits = 0, launch_bits = 0, under = 0, waited = 0;
         for (unsigned t = 0; t < track_count; ++t) {
             auto& slot = slots[t];
             if (slot.freeze_leaving && !slot.print.leaving()) { retire_freeze(slot.freeze_leaving); slot.freeze_leaving = nullptr; }
@@ -5388,8 +5391,10 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
             frozen_bits |= uint32_t(slot.freeze != nullptr) << t;
             playing_bits |= uint32_t(slot.print.playing()) << t;
             sleeping_bits |= uint32_t(slot.freeze && !slot.awake) << t;
+            launch_bits |= uint32_t(slot.queued != 255) << t;
             under += slot.print.underruns; waited += slot.print.waits;
         }
+        launch_waits_now.store(launch_bits, std::memory_order_relaxed);
         frozen_now.store(frozen_bits, std::memory_order_relaxed);
         printing_now.store(playing_bits, std::memory_order_relaxed);
         sleeping_now.store(sleeping_bits, std::memory_order_relaxed);
