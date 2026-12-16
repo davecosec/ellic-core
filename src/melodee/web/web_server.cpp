@@ -207,12 +207,14 @@ void Server::run() {
     while (!stopping.load()) {
         pollfd wait {listener, POLLIN, 0};
         if (::poll(&wait, 1, 250) <= 0) continue; // a quarter second at most before stop() is seen
-        int client = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+        sockaddr_in from {};
+        socklen_t from_size = sizeof(from);
+        int client = ::accept4(listener, reinterpret_cast<sockaddr*>(&from), &from_size, SOCK_CLOEXEC);
         if (client < 0) continue;
         timeval limit {15, 0}; // a computer that goes quiet mid-upload lets the next one in after 15 s
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
         setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
-        serve(client);
+        serve(client, from.sin_family == AF_INET ? from.sin_addr.s_addr : 0);
         // Done sending. Read what the computer still sends for a moment (a body the reply came before, the rest of a
         // head too big), so it reads the reply instead of a reset; it closes its side once it has the reply.
         ::shutdown(client, SHUT_WR);
@@ -224,7 +226,7 @@ void Server::run() {
     }
 }
 
-void Server::serve(int client) {
+void Server::serve(int client, uint32_t peer) {
     // The head: the request line and headers, up to the blank line. What came after it is the body's start.
     std::string head;
     size_t end = std::string::npos;
@@ -242,6 +244,7 @@ void Server::serve(int client) {
     head.resize(end);
 
     Request request;
+    request.peer = peer;
     size_t line_end = head.find("\r\n");
     std::string line = head.substr(0, line_end);
     size_t a = line.find(' '), b = line.rfind(' ');

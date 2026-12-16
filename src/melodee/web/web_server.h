@@ -13,7 +13,11 @@
 // A small HTTP/1.1 server for Melodee's web page (web/web_app.h), on its own
 // thread, one connection at a time, each closed after its reply. It runs on
 // the MPC's USB-C network (usb0, 192.168.155.1): the MPC's radios are off, so
-// nothing else reaches it. It takes port 80 from the stock az0x-webserver.
+// only the computer joined by the cable reaches it. Where the MPC also takes
+// an address in that computer's shared network (net/usb_lease.h), others on
+// that network could: each request says who asks (Request::peer), and the
+// product refuses all but that computer by it. It takes port 80 from the
+// stock az0x-webserver.
 //
 // What it refuses before a handler sees the request:
 // - a head over 16 KB, a bad request line, or a body sent chunked (411)
@@ -30,6 +34,7 @@ struct Request {
     std::map<std::string, std::string> query;  // decoded ?name=value pairs
     std::map<std::string, std::string> headers; // names in lower case
     uint64_t length = 0;                       // Content-Length; 0 without one
+    uint32_t peer = 0;                         // who asks: its IPv4 address, network order; 0 unknown
 };
 
 struct Reply {
@@ -59,7 +64,7 @@ public:
 
 private:
     void run();
-    void serve(int client);
+    void serve(int client, uint32_t peer);
     int listener = -1;
     uint16_t bound = 0;
     Handler handler;

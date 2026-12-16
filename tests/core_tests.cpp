@@ -122,6 +122,10 @@
 #include <cstring>
 #include <fstream>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include "melodee/web/web_server.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -19606,6 +19610,38 @@ static void notes_to_pattern() {
     CHECK(!lay_notes(heard({}), take, lay, p) && p == before);
 }
 
+// The web page's server says who asks (Request::peer, network order): a product whose MPC also has an address in a
+// computer's shared network (melodee-sample) answers only the computer joined to it by that.
+void web_peer() {
+    using namespace melodee::web;
+    std::atomic<uint32_t> seen {1};
+    Server server;
+    std::string error;
+    CHECK(server.start(0, [&](const Request& request, const Body&) {
+        seen.store(request.peer);
+        return Reply {200, "text/plain", "ok"};
+    }, error));
+    for (const char* from : {"127.0.0.1", "127.0.0.2"}) { // the address it came from, not one it always says
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in here {}, to {};
+        here.sin_family = to.sin_family = AF_INET;
+        CHECK(inet_pton(AF_INET, from, &here.sin_addr) == 1);
+        to.sin_port = htons(server.port());
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(::bind(fd, reinterpret_cast<sockaddr*>(&here), sizeof here) == 0);
+        CHECK(::connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof to) == 0);
+        const std::string ask = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        CHECK(::send(fd, ask.data(), ask.size(), MSG_NOSIGNAL) == ssize_t(ask.size()));
+        std::string reply;
+        char buffer[512];
+        for (ssize_t n; (n = ::recv(fd, buffer, sizeof buffer, 0)) > 0;) reply.append(buffer, size_t(n));
+        ::close(fd);
+        CHECK(reply.rfind("HTTP/1.1 200 ", 0) == 0);
+        CHECK(seen.load() == here.sin_addr.s_addr);
+    }
+    server.stop();
+}
+
 static void* run_tests(void*) {
     tape_timeline_tests();
     halfband_tests();
@@ -19776,6 +19812,7 @@ static void* run_tests(void*) {
     note_sections();
     notes_with_bends();
     notes_to_pattern();
+    web_peer();
     std::puts("core ok");
     return nullptr;
 }
