@@ -19,6 +19,9 @@
 // product refuses all but that computer by it. It takes port 80 from the
 // stock az0x-webserver.
 //
+// One that is slow holds the others up: a request's head has 15 seconds in all
+// to arrive, and a body may pause for 15.
+//
 // What it refuses before a handler sees the request:
 // - a head over 16 KB, a bad request line, or a body sent chunked (411)
 // - a Host that is not an IP address, localhost or a .local name (multicast
@@ -46,6 +49,8 @@ struct Reply {
     std::string body;
     // A file sent as the body instead, read as it goes out (a sample of any size); `download` names it for a save.
     std::string file, download;
+    // A whole Set-Cookie value ("name=value; Path=/"), sent when not empty.
+    std::string cookie;
 };
 
 // Reads up to `size` bytes of the request's body into `into`: the bytes read,

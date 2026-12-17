@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,12 +21,24 @@
 namespace melodee::web {
 namespace {
 constexpr size_t head_limit = 16 * 1024;
+constexpr std::chrono::seconds head_time {15}, quiet_time {15}, rest_time {2};
+
+using Moment = std::chrono::steady_clock::time_point;
+
+// The next recv() waits no longer than until `end`. False when that has passed.
+bool wait_until(int fd, Moment end) {
+    const auto left = std::chrono::duration_cast<std::chrono::microseconds>(end - std::chrono::steady_clock::now()).count();
+    if (left <= 0) return false;
+    timeval limit {time_t(left / 1000000), suseconds_t(left % 1000000)};
+    return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) == 0;
+}
 
 const char* status_text(int status) {
     switch (status) {
     case 200: return "OK";
     case 204: return "No Content";
     case 400: return "Bad Request";
+    case 401: return "Unauthorized";
     case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
@@ -33,6 +46,7 @@ const char* status_text(int status) {
     case 411: return "Length Required";
     case 413: return "Content Too Large";
     case 421: return "Misdirected Request";
+    case 429: return "Too Many Requests";
     case 507: return "Insufficient Storage";
     default: return status >= 500 ? "Internal Server Error" : "Error";
     }
@@ -78,6 +92,7 @@ void send_reply(int fd, const Reply& reply, bool head_only) {
         + "Content-Type: " + reply.type + "\r\n"
         + "Content-Length: " + std::to_string(length) + "\r\n"
         + (reply.download.empty() ? std::string() : "Content-Disposition: " + disposition(reply.download) + "\r\n")
+        + (reply.cookie.empty() || reply.cookie.find_first_of("\r\n") != std::string::npos ? std::string() : "Set-Cookie: " + reply.cookie + "\r\n")
         + "Cache-Control: no-store\r\n"
         + "X-Content-Type-Options: nosniff\r\n"
         + "X-Frame-Options: DENY\r\n"
@@ -211,17 +226,15 @@ void Server::run() {
         socklen_t from_size = sizeof(from);
         int client = ::accept4(listener, reinterpret_cast<sockaddr*>(&from), &from_size, SOCK_CLOEXEC);
         if (client < 0) continue;
-        timeval limit {15, 0}; // a computer that goes quiet mid-upload lets the next one in after 15 s
-        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+        timeval limit {quiet_time.count(), 0}; // one that stops taking its reply lets the next one in after 15 s
         setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
         serve(client, from.sin_family == AF_INET ? from.sin_addr.s_addr : 0);
         // Done sending. Read what the computer still sends for a moment (a body the reply came before, the rest of a
         // head too big), so it reads the reply instead of a reset; it closes its side once it has the reply.
         ::shutdown(client, SHUT_WR);
-        timeval brief {2, 0};
-        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &brief, sizeof(brief));
+        const Moment end = std::chrono::steady_clock::now() + rest_time;
         char rest[4096];
-        for (int n = 0; n < 256 && ::recv(client, rest, sizeof(rest), 0) > 0; ++n) {}
+        for (int n = 0; n < 256 && wait_until(client, end) && ::recv(client, rest, sizeof(rest), 0) > 0; ++n) {}
         ::close(client);
     }
 }
@@ -231,8 +244,10 @@ void Server::serve(int client, uint32_t peer) {
     std::string head;
     size_t end = std::string::npos;
     char chunk[4096];
+    const Moment head_end = std::chrono::steady_clock::now() + head_time;
     while (end == std::string::npos) {
         if (head.size() > head_limit) return send_reply(client, error_reply(400, "Request too large"), false);
+        if (!wait_until(client, head_end)) return;
         ssize_t got = ::recv(client, chunk, sizeof(chunk), 0);
         if (got < 0 && errno == EINTR) continue;
         if (got <= 0) return;
@@ -279,6 +294,9 @@ void Server::serve(int client, uint32_t peer) {
         request.length = std::strtoull(length->second.c_str(), nullptr, 10);
     }
 
+    // A computer that goes quiet mid-upload lets the next one in after 15 s.
+    timeval quiet {quiet_time.count(), 0};
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &quiet, sizeof(quiet));
     uint64_t left = request.length;
     Body body = [&](char* into, size_t size) -> long {
         if (left == 0) return 0;
