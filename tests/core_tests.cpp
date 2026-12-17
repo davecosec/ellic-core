@@ -27,6 +27,7 @@
 #include "melodee/engine/onsets.h"
 #include "melodee/engine/root_find.h"
 #include "melodee/engine/audio_notes.h"
+#include "melodee/engine/live_notes.h"
 #include "melodee/engine/note_sections.h"
 #include "melodee/shell/note_pattern.h"
 #include "melodee/engine/sampler.h"
@@ -19682,6 +19683,47 @@ void web_peer() {
     server.stop();
 }
 
+// LIVE's finder: plucks as they sound, at each rate the devices run at; nothing in silence or noise under the gate.
+static void live_notes() {
+    for (const double rate : {44100.0, 48000.0, 96000.0}) {
+        live::LiveNotes finder(rate, live::Tune {});
+        std::vector<live::Out> out;
+        const int keys[] {45, 52, 52, 57};
+        std::vector<float> in(size_t(rate * 1.6));
+        for (size_t f = 0; f < in.size(); ++f) {
+            const double t = double(f) / rate, d = std::fmod(t, 0.4);
+            const double hz = 440 * std::pow(2.0, (keys[std::min(3, int(t / 0.4))] - 69) / 12.0);
+            double v = 0;
+            for (int h = 1; h <= 8; ++h) v += std::sin(2 * M_PI * hz * h * d) / h;
+            in[f] = d < 0.3 ? float(0.2 * v * std::exp(-4 * d) * std::min(1.0, d * 500)) : 0;
+        }
+        for (size_t f = 0; f < in.size(); f += 128) finder.feed(&in[f], std::min<size_t>(128, in.size() - f), out);
+        finder.stop(out);
+        std::vector<int> heard;
+        unsigned let_go = 0;
+        for (const auto& o : out) if (o.velocity) heard.push_back(o.key); else ++let_go;
+        CHECK((heard == std::vector<int> {45, 52, 52, 57}) && let_go == 4 && finder.sounding() < 0);
+    }
+    live::LiveNotes finder(48000, live::Tune {});
+    std::vector<live::Out> out;
+    std::vector<float> quiet(48000);
+    uint32_t seed = 1;
+    for (auto& v : quiet) { seed = seed * 1664525 + 1013904223; v = float(int32_t(seed)) / 2147483648.0f * 0.001f; }
+    finder.feed(quiet.data(), quiet.size(), out);
+    CHECK(out.empty());
+}
+
+// The input reaches the tap in mono while it is on, and not while it is off.
+static void live_tap() {
+    auto host = std::make_unique<EngineHost>();
+    std::vector<int32_t> in(256, 1 << 30), out(256);
+    host->render(out.data(), 128, 1, in.data());
+    CHECK(host->live_tap.written.load() == 0);
+    host->live_tap.on = true;
+    host->render(out.data(), 128, 1, in.data());
+    CHECK(host->live_tap.written.load() == 128);
+}
+
 static void* run_tests(void*) {
     tape_timeline_tests();
     halfband_tests();
@@ -19853,6 +19895,8 @@ static void* run_tests(void*) {
     note_sections();
     notes_with_bends();
     notes_to_pattern();
+    live_notes();
+    live_tap();
     web_peer();
     std::puts("core ok");
     return nullptr;

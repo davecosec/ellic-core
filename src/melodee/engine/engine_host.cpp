@@ -4754,6 +4754,12 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     auto take_input = [&] {
         select_input(input, usb, frames);
         if (notes_taken) { std::copy(record_l, record_l + frames, clean_l); std::copy(record_r, record_r + frames, clean_r); }
+        if (live_tap.on.load(std::memory_order_acquire)) {
+            uint64_t w = live_tap.written.load(std::memory_order_relaxed);
+            for (unsigned f = 0; f < frames; ++f) live_tap.ring[w++ % LiveTap::size] = (record_l[f] + record_r[f]) * 0.5f;
+            live_tap.rate.store(dsp::sample_rate(), std::memory_order_relaxed);
+            live_tap.written.store(w, std::memory_order_release);
+        }
         auto taking = take.state();
         knob_in.set_bypass(!(knob_rec && knob_heard && (monitored || taking == TakeRecorder::State::Armed
                                                         || taking == TakeRecorder::State::Recording || taking == TakeRecorder::State::Cued)));

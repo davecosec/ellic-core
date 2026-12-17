@@ -125,6 +125,14 @@ public:
     // shell plays it, records and lights it) is dropped when it comes. Only a plain note: what a pad does past that
     // (16 Levels, a chord, the arp, Note Repeat) stays the MIDI thread's. False when hand_slots wait already.
     bool hand_note(unsigned track, uint16_t key, int16_t velocity);
+    // The input before its effects, in mono, while `on`: for a thread that finds its notes as they sound (LIVE).
+    struct LiveTap {
+        static constexpr unsigned size = 16384;
+        std::atomic<bool> on {false};
+        std::atomic<uint64_t> written {0};
+        std::atomic<float> rate {48000};
+        float ring[size] {};
+    } live_tap;
     static constexpr unsigned hand_slots = 16;
     // Any thread: notes handed so, and the MIDI thread's NoteOns dropped for them (status, the tests).
     uint32_t notes_handed() const { return handed_total.load(std::memory_order_relaxed); }
