@@ -177,6 +177,12 @@ bool host_allowed(const std::string& host) {
     return inet_pton(AF_INET, name.c_str(), &address) == 1;
 }
 
+bool origin_allowed(const std::string& origin, const std::string& host) {
+    if (origin.empty()) return true;
+    const std::string own = lowered(host), from = lowered(origin);
+    return !own.empty() && (from == "http://" + own || from == "https://" + own);
+}
+
 std::string safe_name(const std::string& name, const char* extension) {
     const size_t n = std::strlen(extension);
     if (name.size() <= n || name.size() > 200 || name[0] == '.' || name[0] == ' ') return {};
@@ -285,7 +291,8 @@ void Server::serve(int client, uint32_t peer) {
     if (request.method != "GET" && request.method != "HEAD" && request.method != "POST")
         return send_reply(client, error_reply(405, "Not allowed"), head_only);
     if (request.method == "POST") {
-        if (!request.headers.count("x-melodee")) return send_reply(client, error_reply(403, "Not from Melodee's page"), false);
+        if (!request.headers.count("x-melodee") || !origin_allowed(request.headers["origin"], request.headers["host"]))
+            return send_reply(client, error_reply(403, "Not from Melodee's page"), false);
         if (request.headers.count("transfer-encoding")) return send_reply(client, error_reply(411, "Send a length"), false);
         auto length = request.headers.find("content-length");
         if (length == request.headers.end() || length->second.empty()

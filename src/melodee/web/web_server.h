@@ -30,6 +30,8 @@
 // - anything but GET or HEAD without an `X-Melodee` header: a page on
 //   another site cannot add it without a CORS preflight, and OPTIONS is
 //   refused (405), so only Melodee's own page can upload (403)
+// - a POST whose Origin is not the page's own (http:// or https:// and the
+//   Host, any case), "null" too: a browser names the page that sent it (403)
 namespace melodee::web {
 
 struct Request {
@@ -81,6 +83,8 @@ private:
 std::string json_text(const std::string& text);       // "a \"b\"" with its quotes
 std::string url_decode(const std::string& text);      // %20 and + as a space
 bool host_allowed(const std::string& host);           // an IP literal, localhost or a .local name, any port
+// A POST's Origin against its Host: true with no Origin (not a browser) or the page's own; "null" and any other site false.
+bool origin_allowed(const std::string& origin, const std::string& host);
 // A file name a computer sent, as one safe name in a folder: no folders, no
 // leading dot, no control characters, at most 200 bytes, and ending in
 // `extension` (any case). Empty when it is none of that.
