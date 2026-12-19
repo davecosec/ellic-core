@@ -49,11 +49,13 @@ inline const char* audio_source_label(InputSource s) {
     }
 }
 
-// An audio track's own settings (AUDT): where it records from and whether its input is heard.
+// An audio track's own settings (AUDT): where it records from, whether its input is heard, and whether a fixed-length
+// clip records pass after pass into consecutive empty clips until Seq Record or Stop (PASSES).
 struct AudioTrackSettings {
     InputSource source = InputSource::Rear;
     TrackMonitor monitor = TrackMonitor::Auto;
-    bool operator==(const AudioTrackSettings& o) const { return source == o.source && monitor == o.monitor; }
+    bool passes = false;
+    bool operator==(const AudioTrackSettings& o) const { return source == o.source && monitor == o.monitor && passes == o.passes; }
 };
 
 // Warp's algorithms (kept with the take for when warp plays): Stretch keeps the pitch, Repitch plays it faster or slower.

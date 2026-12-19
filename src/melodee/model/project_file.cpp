@@ -1165,8 +1165,8 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         const auto& tr = project.tracks[t];
         if (tr.engine != EngineKind::Audio) continue;
         at = w.begin("AUDT");
-        w.u8(t); w.u8(1); // the section's version
-        w.u8(unsigned(tr.audio.source)); w.u8(unsigned(tr.audio.monitor));
+        w.u8(t); w.u8(2); // the section's version: 2 adds PASSES
+        w.u8(unsigned(tr.audio.source)); w.u8(unsigned(tr.audio.monitor)); w.u8(tr.audio.passes ? 1 : 0);
         w.end(at);
     }
     for (unsigned t = 0; t < track_count; ++t) // an audio track's pattern's take (freeze plan F3, model/audio_track.h)
@@ -2090,6 +2090,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             tr.engine = EngineKind::Audio;
             tr.audio.source = InputSource(std::min<unsigned>(r.u8(), unsigned(InputSource::Count) - 1));
             tr.audio.monitor = TrackMonitor(std::min<unsigned>(r.u8(), unsigned(TrackMonitor::Count) - 1));
+            if (version >= 2) tr.audio.passes = r.u8() != 0;
         } else if (name == "PAUD") { // an audio track's pattern's take (freeze plan F3); a later version is skipped
             if (r.u8() != 1) continue;
             unsigned t = r.u8(), p = r.u8();

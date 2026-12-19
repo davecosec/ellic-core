@@ -822,6 +822,7 @@ private:
     std::atomic<uint32_t> audio_under {0}, audio_waited {0};
     std::atomic<int> audio_track {-1};   // the track a take is armed or recording for
     std::atomic<int> audio_pattern {-1}; // the pattern it is recording (from its first frame)
+    std::atomic<bool> audio_passes {false}; // record across the pattern's rounds until ended (PASSES)
     std::array<FreezePack*, 16> freeze_limbo {};
     std::atomic<uint32_t> frozen_now {0}, printing_now {0}, sleeping_now {0}, print_under {0}, print_waited {0};
     // Roadmap P5: track t's follow action planned from where its pattern started (dice rolled now), and brought.

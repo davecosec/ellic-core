@@ -1454,6 +1454,7 @@ void EngineHost::apply(const Command& c) {
         if (audio_in.running()) audio_in.finish(0); // freeze plan F3: a take ends here, kept
         else if (audio_in.cued()) audio_in.cancel();
         audio_track.store(-1, std::memory_order_relaxed);
+        audio_passes.store(false, std::memory_order_relaxed);
         for (auto& s : slots) if (s.kind == EngineKind::Audio) { s.audio.player.release(dsp::sample_rate()); s.audio_last = UINT32_MAX; }
         if (take.state() == TakeRecorder::State::Cued) take.stop();
         cue_track = -1;
@@ -1550,17 +1551,20 @@ void EngineHost::apply(const Command& c) {
     case Type::AudioRecord: // freeze plan F3
         if (c.value == -1) { // let go before it began
             if (audio_in.cued()) { audio_in.cancel(); audio_track.store(-1, std::memory_order_relaxed); }
+            audio_passes.store(false, std::memory_order_relaxed);
             break;
         }
         if (c.value == -2) { // ended here, kept
             if (audio_in.running()) audio_in.finish(0);
             else if (audio_in.cued()) audio_in.cancel();
             audio_track.store(-1, std::memory_order_relaxed);
+            audio_passes.store(false, std::memory_order_relaxed);
             break;
         }
         if (audio_in.state() != Bounce::State::Idle) break;
         audio_in.cue();
         audio_pattern.store(-1, std::memory_order_relaxed);
+        audio_passes.store(c.value == 1, std::memory_order_relaxed);
         audio_track.store(int(c.track % track_count), std::memory_order_relaxed);
         break;
     case Type::NoteFx: {
@@ -1681,7 +1685,7 @@ void EngineHost::audio_tick(unsigned t, Slot& slot, uint32_t at) {
     if (int(t) == audio_track.load(std::memory_order_relaxed)) {
         const bool round = at == 0 || (slot.audio_last != UINT32_MAX && at < slot.audio_last);
         if (at == 0 && audio_in.cued()) { audio_in.begin(block_at); audio_pattern.store(int(slot.pattern), std::memory_order_relaxed); }
-        else if (round && audio_in.running()) { audio_in.finish(block_at); audio_track.store(-1, std::memory_order_relaxed); }
+        else if (round && audio_in.running() && !audio_passes.load(std::memory_order_relaxed)) { audio_in.finish(block_at); audio_track.store(-1, std::memory_order_relaxed); }
     }
     const bool jumped = slot.audio_last == UINT32_MAX || at != slot.audio_last + 1;
     slot.audio_last = at;
